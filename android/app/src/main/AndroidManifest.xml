@@ -1,4 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     package="com.f2telecom.f2_telecom">
 
     <uses-permission android:name="android.permission.INTERNET"/>
@@ -11,6 +12,15 @@
     <uses-permission android:name="android.permission.VIBRATE"/>
     <!-- [실사] 안드로이드 9 이하에서 촬영 사진을 갤러리에 저장할 때만 사용 -->
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28"/>
+    <!-- [개통] 앱 자체 갤러리: 이미 넣은 사진 ✓ 표시 · 국소명 폴더로 옮기기 (사진만, 동영상·음악 없음) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <!-- 사진 부품(photo_manager)이 넣을 수 있는 다른 권한은 빼기 (Play 정책: 필요한 것만) -->
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove"/>
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" tools:node="remove"/>
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove"/>
 
     <queries>
         <!-- [실사] 밴드 앱 바로 열기 -->

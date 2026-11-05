@@ -2,6 +2,7 @@ package com.f2telecom.f2_telecom
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -27,6 +28,9 @@ import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import android.provider.Settings
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -43,6 +47,15 @@ class MainActivity : FlutterFragmentActivity() {
     private val pickerChannel = "f2telecom/picker"
     private val pickShotsCode = 7301
     private var pickShotsResult: MethodChannel.Result? = null
+    // [개통] 갤러리에서 고른 사진을 국소명 폴더로 옮기기 (안드로이드 11 이상, 사용자 확인 후)
+    private val moveCode = 7302
+    private var moveResult: MethodChannel.Result? = null
+    private var moveUris: List<Uri> = emptyList()
+    private var moveAlbum = ""
+    private var moveNames: List<String> = emptyList()
+    // [개통] 앱 갤러리용 사진 읽기 허용 (사진만 — 동영상 권한은 묻지 않음)
+    private val permCode = 7303
+    private var permResult: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -76,6 +89,50 @@ class MainActivity : FlutterFragmentActivity() {
                             result.success(true)
                         } catch (e: Exception) {
                             result.error("SAVE", e.message, null)
+                        }
+                    }
+                } else if (call.method == "mediaPermission") {
+                    // 반환: {state: all|limited|denied, sdk, images, selected}
+                    val ask = call.argument<Boolean>("ask") ?: true
+                    if (!ask || mediaPermState() == "all") {
+                        result.success(mediaPermInfo())
+                    } else {
+                        permResult?.success(mediaPermInfo())
+                        permResult = result
+                        ActivityCompat.requestPermissions(this, mediaPerms(), permCode)
+                    }
+                } else if (call.method == "openAppSettings") {
+                    try {
+                        startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
+                } else if (call.method == "moveImages") {
+                    // ids: 사진 id(MediaStore) / album: F2개통/<국소명> / names: 바꿀 파일 이름
+                    // 반환: {status: ok|denied|unsupported|error..., moved: 옮긴 장수}
+                    val ids = call.argument<List<String>>("ids") ?: emptyList()
+                    val album = call.argument<String>("album") ?: ""
+                    val names = call.argument<List<String>>("names") ?: emptyList()
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || ids.isEmpty() || album.isEmpty()) {
+                        result.success(mapOf("status" to "unsupported", "moved" to 0))
+                    } else {
+                        try {
+                            val uris = ids.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.toLong()) }
+                            moveResult?.success(mapOf("status" to "replaced", "moved" to 0))
+                            moveResult = result
+                            moveUris = uris
+                            moveAlbum = album
+                            moveNames = names
+                            // 다른 앱(카메라)이 만든 사진이라 안드로이드가 '수정 허용' 확인창을 한 번 띄움 (여러 장 한꺼번에)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                val req = MediaStore.createWriteRequest(contentResolver, uris)
+                                @Suppress("DEPRECATION")
+                                startIntentSenderForResult(req.intentSender, moveCode, null, 0, 0, 0)
+                            }
+                        } catch (e: Exception) {
+                            moveResult = null
+                            result.success(mapOf("status" to "error: ${e.message}", "moved" to 0))
                         }
                     }
                 } else {
@@ -291,8 +348,76 @@ class MainActivity : FlutterFragmentActivity() {
         return intent
     }
 
+    private val permImages = "android.permission.READ_MEDIA_IMAGES"
+    private val permSelected = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+    private val permReadOld = "android.permission.READ_EXTERNAL_STORAGE"
+
+    private fun mediaPerms(): Array<String> = when {
+        Build.VERSION.SDK_INT >= 34 -> arrayOf(permImages, permSelected)
+        Build.VERSION.SDK_INT >= 33 -> arrayOf(permImages)
+        else -> arrayOf(permReadOld)
+    }
+
+    private fun granted(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun mediaPermState(): String = when {
+        Build.VERSION.SDK_INT >= 33 && granted(permImages) -> "all"
+        Build.VERSION.SDK_INT >= 34 && granted(permSelected) -> "limited"
+        Build.VERSION.SDK_INT < 33 && granted(permReadOld) -> "all"
+        else -> "denied"
+    }
+
+    private fun mediaPermInfo(): Map<String, Any> = mapOf(
+        "state" to mediaPermState(),
+        "sdk" to Build.VERSION.SDK_INT,
+        "images" to (Build.VERSION.SDK_INT >= 33 && granted(permImages)),
+        "selected" to (Build.VERSION.SDK_INT >= 34 && granted(permSelected))
+    )
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == permCode) {
+            permResult?.success(mediaPermInfo())
+            permResult = null
+        }
+    }
+
     @Deprecated("FlutterFragmentActivity 결과 전달용")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == moveCode) {
+            val r = moveResult ?: return
+            moveResult = null
+            if (resultCode != Activity.RESULT_OK || Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                r.success(mapOf("status" to "denied", "moved" to 0))
+                return
+            }
+            val uris = moveUris
+            val album = moveAlbum
+            val names = moveNames
+            Thread {
+                var moved = 0
+                uris.forEachIndexed { i, u ->
+                    val path = Environment.DIRECTORY_DCIM + "/" + album + "/"
+                    val name = names.getOrNull(i) ?: ""
+                    try {
+                        val v = ContentValues().apply {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, path)
+                            if (name.isNotEmpty()) put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        }
+                        if (contentResolver.update(u, v, null, null) > 0) moved++
+                    } catch (e: Exception) {
+                        // 같은 이름이 있으면 이름은 그대로 두고 폴더만 옮김
+                        try {
+                            val v = ContentValues().apply { put(MediaStore.Images.Media.RELATIVE_PATH, path) }
+                            if (contentResolver.update(u, v, null, null) > 0) moved++
+                        } catch (e2: Exception) {
+                        }
+                    }
+                }
+                runOnUiThread { r.success(mapOf("status" to "ok", "moved" to moved)) }
+            }.start()
+            return
+        }
         if (requestCode != pickShotsCode) {
             @Suppress("DEPRECATION")
             super.onActivityResult(requestCode, resultCode, data)

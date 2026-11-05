@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:photo_manager/photo_manager.dart';
 import 'package:intl/intl.dart';
 
 import '../survey/survey_camera_screen.dart';
@@ -8,6 +10,7 @@ import '../survey/survey_photo_service.dart';
 import '../survey/survey_screen.dart' show SurveyPreviewScreen;
 import '../survey/record_list_sheet.dart';
 import '../survey/photo_viewer_page.dart';
+import '../survey/app_gallery_page.dart';
 import 'gaetong_model.dart';
 import 'gaetong_store.dart';
 
@@ -23,7 +26,7 @@ const _sub = Color(0xFF5F6473);
 const _teal = Color(0xFF00695C);
 const _doneBg = Color(0xFFE3E6EB);
 const _doneBorder = Color(0xFFD0D4DC);
-const _buildMark = '개통 빌드 2026-11-05 #31';
+const _buildMark = '개통 빌드 2026-11-05 #33 (앱 갤러리)';
 const _sensingKey = 'sensing'; // 센싱 사진 (갤러리에서 여러 장, 글자 안 새김, 밴드에 맨 먼저)
 
 void _toast(BuildContext context, String msg) {
@@ -813,7 +816,110 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
     _changed();
   }
 
-  Future<void> _pickPhotos(String key, [String stamp = '']) async {
+  // ---------------- 갤러리 (방법 A: 앱 자체 갤러리) ----------------
+  // 사진 허용(모두/일부)이면 F2 앱 갤러리: 이미 넣은 사진 ✓ · 고른 순서 번호 → 고른 원본은 국소명 폴더로 옮김
+  // 허용 안 하면 예전처럼 휴대폰 기본 사진 선택기 + 국소명 폴더에 복사
+  Future<void> _pickPhotos(String key, [String stamp = '']) =>
+      _pickGallery(key, stamp, stamp.isEmpty ? '${widget.tpl.name}_개통' : '${widget.tpl.name}_$stamp', null);
+
+  // 앱 폴더 사본 이름 'ga<사진id>_원래이름' 에서 사진 id 꺼내기 (✓ 표시용)
+  static final _gaId = RegExp(r'/ga(\d+)_[^/]*$');
+  String? _assetId(String path) => _gaId.firstMatch(path)?.group(1);
+
+  Future<void> _pickGallery(String key, String stamp, String base, String? startAlbum) async {
+    final st = await AppGallery.ask(); // all / limited / denied
+    if (!mounted) return;
+    if (st == 'denied') return _pickSystem(key, stamp);
+    final station = m.names.isNotEmpty ? m.names.first : widget.station;
+    final used = <String, String>{};
+    _photos.forEach((k, l) {
+      for (final p in l) {
+        final id = _assetId(p);
+        if (id != null) used.putIfAbsent(id, () => k == key ? '이 칸' : _slotName(k));
+      }
+    });
+    final picked = await Navigator.push<List<AssetEntity>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AppGalleryPage(
+          title: '${widget.tpl.name} · ${_slotName(key)}',
+          used: used,
+          startAlbum: startAlbum,
+          limited: st == 'limited',
+        ),
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    try {
+      final paths = <String>[];
+      final assets = <String, AssetEntity>{};
+      for (final e in picked) {
+        final f = await e.originFile ?? await e.file;
+        if (f == null) continue;
+        final p = await SurveyPhotoService.importFile(f, station, 'ga${e.id}_${SurveyPhotoService.safeName(e.title ?? 'photo.jpg')}');
+        paths.add(p);
+        assets[p] = e;
+      }
+      PhotoManager.clearFileCache().catchError((_) {});
+      if (paths.isEmpty || !mounted) return;
+      final add = await _checkDuplicates(key, paths);
+      if (add == null || add.isEmpty || !mounted) return;
+      final before = _photos[key]?.length ?? 0;
+      final have = await _sigsExcept(add);
+      (_photos[key] ??= []).addAll(add);
+      _changed();
+      await _moveToFolder(add, assets, have, base, before + 1, stamp);
+    } catch (e) {
+      if (mounted) _toast(context, '사진 불러오기 오류: $e');
+    }
+  }
+
+  // 고른 원본 사진을 갤러리 DCIM/F2개통/<국소명>/ 폴더로 옮김 (안드로이드가 '수정 허용' 확인창을 한 번 띄움)
+  //   이름은 카메라 사진과 같은 규칙, 이미 그 폴더에 있는 사진은 그대로
+  //   거부하거나 안드로이드 10 이하면 옮기지 않고 국소명 폴더에 복사
+  Future<void> _moveToFolder(List<String> add, Map<String, AssetEntity> assets, Set<String> have, String base, int firstNo, String stamp) async {
+    final station = m.names.isNotEmpty ? m.names.first : widget.station;
+    final folder = SurveyPhotoService.safeName(station);
+    final target = 'DCIM/F2개통/$folder';
+    final ids = <String>[], names = <String>[], paths = <String>[];
+    var no = firstNo;
+    for (final p in add) {
+      final n = no++;
+      final e = assets[p];
+      if (e == null) continue;
+      final rp = (e.relativePath ?? '').replaceAll(RegExp(r'/+$'), '');
+      if (rp == target) continue; // 이미 국소명 폴더에 있는 사진
+      if (ids.contains(e.id)) continue;
+      final t = e.title ?? '';
+      final dot = t.lastIndexOf('.');
+      final ext = dot > 0 ? t.substring(dot).toLowerCase() : '.jpg';
+      ids.add(e.id);
+      names.add('${folder}_${SurveyPhotoService.safeName(base)}_${n.toString().padLeft(2, '0')}$ext');
+      paths.add(p);
+    }
+    if (ids.isEmpty) return;
+    Map<dynamic, dynamic> res;
+    try {
+      res = await const MethodChannel('f2telecom/gallery').invokeMethod<Map<dynamic, dynamic>>(
+              'moveImages', {'ids': ids, 'album': 'F2개통/$folder', 'names': names}) ??
+          const {};
+    } catch (e) {
+      res = {'status': 'error: $e'};
+    }
+    if (!mounted) return;
+    final st = '${res['status'] ?? ''}';
+    final moved = (res['moved'] as int?) ?? 0;
+    if (st == 'ok' && moved > 0) {
+      _toast(context, '갤러리 F2개통/$folder 폴더로 $moved장 옮겼어요${moved < ids.length ? ' (${ids.length - moved}장은 못 옮김)' : ''}');
+      return;
+    }
+    // 옮기기를 거부했거나 못 하는 휴대폰 → 원본은 그대로 두고 국소명 폴더에 복사
+    await _copyToFolder(paths, have, base, firstNo, stamp);
+  }
+
+  // 휴대폰 기본 사진 선택기 (사진 허용을 안 했을 때) + 국소명 폴더에 복사
+  Future<void> _pickSystem(String key, String stamp) async {
+    if (key == _sensingKey) return _pickSensingSystem();
     try {
       final paths = await SurveyPhotoService.pickFromGallery(m.names.isNotEmpty ? m.names.first : widget.station);
       if (paths.isEmpty || !mounted) return;
@@ -1043,7 +1149,10 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
     );
   }
 
-  Future<void> _pickSensing() async {
+  // 센싱: 앱 갤러리를 스크린샷 앨범으로 열기 (허용 안 하면 기본 선택기)
+  Future<void> _pickSensing() => _pickGallery(_sensingKey, '', '${widget.tpl.name}_센싱', 'screenshot');
+
+  Future<void> _pickSensingSystem() async {
     try {
       final paths = await SurveyPhotoService.pickFromGallery(m.names.isNotEmpty ? m.names.first : widget.station);
       if (paths.isEmpty || !mounted) return;

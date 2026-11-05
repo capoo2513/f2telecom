@@ -5,7 +5,7 @@ publish_to: 'none'
 # ★ [중요] 앱 업데이트 시 여기를 수정해야 합니다!
 # 형식: 버전이름+빌드번호 (예: 1.0.1+2)
 # 파이어베이스의 latest_app_version과 이 앞자리(1.0.0)를 비교하게 됩니다.
-version: 1.1.16+16
+version: 1.1.17+17
 
 environment:
   sdk: '>=3.0.0 <4.0.0'
@@ -30,6 +30,7 @@ dependencies:
   screenshot: ^3.0.0
   share_plus: ^9.0.0
   image_picker: ^1.1.2 # [실사] 갤러리 여러 장 선택
+  photo_manager: ^3.6.0 # [개통] 앱 자체 갤러리 (이미 넣은 사진 ✓, 국소명 폴더로 옮기기)
   camera: ^0.11.0 # [실사] 앱 안 연속 촬영
   local_auth: ^2.3.0 # [로그인] 3일 이내 생체인식(지문/얼굴) 로그인
 
