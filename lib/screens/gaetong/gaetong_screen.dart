@@ -11,8 +11,10 @@ import '../survey/survey_screen.dart' show SurveyPreviewScreen;
 import '../survey/record_list_sheet.dart';
 import '../survey/photo_viewer_page.dart';
 import '../survey/app_gallery_page.dart';
+import '../survey/gallery_move_store.dart';
 import 'gaetong_model.dart';
 import 'gaetong_store.dart';
+import 'site_names.dart';
 
 // ============================================================
 // 개통 (홈 메뉴 '자료' 자리, 권한 키 material 유지)
@@ -26,7 +28,7 @@ const _sub = Color(0xFF5F6473);
 const _teal = Color(0xFF00695C);
 const _doneBg = Color(0xFFE3E6EB);
 const _doneBorder = Color(0xFFD0D4DC);
-const _buildMark = '개통 빌드 2026-11-05 #33 (앱 갤러리)';
+const _buildMark = '개통 빌드 2026-12-12 #57';
 const _sensingKey = 'sensing'; // 센싱 사진 (갤러리에서 여러 장, 글자 안 새김, 밴드에 맨 먼저)
 
 void _toast(BuildContext context, String msg) {
@@ -51,6 +53,7 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
   List<GaetongDraft> _drafts = [];
   List<GaetongDraft> _recent = [];
   List<CenterInfo> _centers = [];
+  List<String> _sites = []; // 공정파일 국소명 (엑셀 공정경로 → Firebase)
   int _score = 0;
 
   @override
@@ -60,10 +63,125 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
     CenterService.myScore().then((s) {
       if (mounted) setState(() => _score = s);
     }).catchError((_) {});
+    // 공정파일 국소명 목록 (바뀌었을 때만 새로 받고, 아니면 휴대폰에 저장해 둔 것)
+    SiteNameService.load().then((l) {
+      if (mounted) setState(() => _sites = l);
+    }).catchError((_) {});
     // 통합국 목록은 개통 화면을 열 때마다 새로 받음 (엑셀에서 고친 국사정보 반영, 실패해도 입력은 가능)
     CenterService.load(force: true).then((c) {
       if (mounted) setState(() => _centers = c);
     }).catchError((_) {});
+  }
+
+  // 국소명 칸 아래: 지금 입력 중인 줄(마지막 줄)과 비슷한 공정 국소명 목록
+  //   눌러서 여러 개 체크 → [확인] 을 누르면 한꺼번에 입력 (한 줄에 하나씩) + 키패드 닫힘
+  //   검색어를 바꿔도 체크한 것은 남아 있음 (맨 위에 보임)
+  final List<String> _sitePick = [];
+  String _siteDoneText = ''; // [확인] 직후의 국소명 칸 글 (그대로면 목록을 다시 안 띄움)
+
+  Widget _siteSuggest() => ValueListenableBuilder<TextEditingValue>(
+        valueListenable: _stationCtrl,
+        builder: (_, v, __) {
+          if (_sites.isEmpty) return const SizedBox.shrink();
+          final q = v.text.split('\n').last.trim();
+          // 목록 순서는 검색 결과 그대로 (체크해도 위로 안 올라감)
+          //   검색어를 바꿔서 지금 목록에 없는, 앞서 체크한 국소는 맨 아래 '다른 검색에서 고른 국소' 에
+          final hits = v.text == _siteDoneText ? const <String>[] : SiteNameService.search(_sites, q);
+          final others = _sitePick.where((n) => !hits.contains(n)).toList();
+          if (hits.isEmpty && others.isEmpty) return const SizedBox.shrink();
+          final rows = <String?>[...hits, if (others.isNotEmpty) null, ...others]; // null = 구분 제목
+          Widget row(String? n) {
+            if (n == null) {
+              return Container(
+                width: double.infinity,
+                color: const Color(0xFFF5F6F8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                child: const Text('다른 검색에서 고른 국소', style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: _sub)),
+              );
+            }
+            final on = _sitePick.contains(n);
+            return InkWell(
+              onTap: () {
+                FocusManager.instance.primaryFocus?.unfocus(); // 목록을 누르면 키패드 닫힘
+                setState(() => on ? _sitePick.remove(n) : _sitePick.add(n));
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                color: on ? const Color(0xFFE8EAF6) : null,
+                child: Row(children: [
+                  Icon(on ? Icons.check_box : Icons.check_box_outline_blank, size: 22, color: on ? _indigo : _sub),
+                  const SizedBox(width: 8),
+                  Expanded(child: Text(n, style: TextStyle(fontSize: 15, fontWeight: on ? FontWeight.bold : FontWeight.normal))),
+                  if (SiteNameService.typeOf(n) != null)
+                    Text(SiteNameService.typeOf(n)!, style: const TextStyle(fontSize: 11, color: _sub)),
+                ]),
+              ),
+            );
+          }
+
+          return Container(
+            margin: const EdgeInsets.only(top: 4),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: const Color(0xFFC5CAE9)),
+              borderRadius: BorderRadius.circular(8),
+              boxShadow: const [BoxShadow(color: Color(0x14000000), blurRadius: 4, offset: Offset(0, 2))],
+            ),
+            child: Column(children: [
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 300),
+                child: ListView.separated(
+                  shrinkWrap: true,
+                  padding: EdgeInsets.zero,
+                  itemCount: rows.length,
+                  separatorBuilder: (_, __) => const Divider(height: 1, color: Color(0xFFECEEF3)),
+                  itemBuilder: (_, i) => row(rows[i]),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+                decoration: const BoxDecoration(border: Border(top: BorderSide(color: Color(0xFFDDE0E8)))),
+                child: Row(children: [
+                  Expanded(
+                    child: Text(_sitePick.isEmpty ? '여러 개 체크할 수 있어요' : '${_sitePick.length}개 선택',
+                        style: const TextStyle(fontSize: 12, color: _sub)),
+                  ),
+                  if (_sitePick.isNotEmpty)
+                    TextButton(onPressed: () => setState(_sitePick.clear), child: const Text('선택 취소')),
+                  ElevatedButton(
+                    onPressed: _sitePick.isEmpty ? null : _confirmSites,
+                    style: ElevatedButton.styleFrom(backgroundColor: _indigo, foregroundColor: Colors.white),
+                    child: const Text('확인'),
+                  ),
+                ]),
+              ),
+            ]),
+          );
+        },
+      );
+
+  // [확인] : 입력 중이던 줄을 체크한 국소명들로 바꾸고 합치기 → 키패드 닫기
+  //   장비 구분은 첫 번째 국소명 끝 글자로 자동 선택 (그 뒤에 사용자가 다른 장비로 바꿀 수 있음)
+  void _confirmSites() {
+    final lines = _stationCtrl.text.split('\n');
+    lines.removeLast();
+    lines.addAll(_sitePick);
+    // 고른 국소명은 한 줄에 하나씩 그대로 (번호 합치기 안 함, 같은 이름은 한 번만)
+    final merged = <String>[];
+    for (final l in lines.map((e) => e.trim())) {
+      if (l.isNotEmpty && !merged.contains(l)) merged.add(l);
+    }
+    final text = merged.join('\n');
+    _siteDoneText = text;
+    _stationCtrl.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    final first = _sitePick.first;
+    _sitePick.clear();
+    FocusScope.of(context).unfocus();
+    final t = SiteNameService.typeOf(first);
+    final i = t == null ? -1 : _templates.indexWhere((x) => x.name == t);
+    setState(() {
+      if (i >= 0) _tpl = i;
+    });
   }
 
   @override
@@ -191,6 +309,8 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
   }
 
   Future<void> _open(GTemplate tpl, String station, Map<String, String> values, Map<String, List<String>> photos) async {
+    // 입력 화면에서 돌아왔을 때 국소명 칸에 커서가 다시 들어가 키패드가 뜨지 않게
+    FocusManager.instance.primaryFocus?.unfocus();
     // 입력 화면을 열 때마다 통합국 목록을 새로 받음 (엑셀에서 고치거나 지운 중심국 바로 반영)
     try {
       _centers = await CenterService.load(force: true).timeout(const Duration(seconds: 5));
@@ -259,7 +379,7 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
       if (sure != true) return;
       await GaetongDraftStore.remove(ex.id);
     }
-    _open(tpl, st, values ?? GaetongModel.defaults(tpl), {});
+    _open(tpl, st, values ?? GaetongModel.defaults(tpl, station: st), {});
   }
 
   Future<bool> _deleteDraft(GaetongDraft d) async {
@@ -366,7 +486,7 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
         );
     return Scaffold(
       backgroundColor: const Color(0xFFF5F5F7),
-      appBar: AppBar(title: const Text('개통'), backgroundColor: _indigo, foregroundColor: Colors.white),
+      appBar: AppBar(title: const Text('개통')),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
         children: [
@@ -407,16 +527,19 @@ class _GaetongStartScreenState extends State<GaetongStartScreen> {
           const SizedBox(height: 8),
           TextField(
             controller: _stationCtrl,
+            // 국소명 칸을 눌렀을 때만 키패드 · 칸 밖(목록·장비 버튼 등)을 누르면 키패드 닫힘
+            onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
             minLines: 2,
             maxLines: null,
             style: const TextStyle(fontSize: 16),
             decoration: const InputDecoration(
-              hintText: '국소명 직접 입력 (여러 개면 줄을 바꿔서)',
+              hintText: '국소명 일부를 입력하면 공정 목록에서 찾아줘요 (여러 개 가능)',
               border: OutlineInputBorder(),
               filled: true,
               fillColor: Colors.white,
             ),
           ),
+          _siteSuggest(),
           const SizedBox(height: 22),
           const Text('② 장비 구분', style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
@@ -490,7 +613,7 @@ class GaetongFormScreen extends StatefulWidget {
 class _GaetongFormScreenState extends State<GaetongFormScreen> {
   late final GaetongModel m;
   late final Map<String, List<String>> _photos = widget.photos;
-  late final Map<String, String> _defaults = GaetongModel.defaults(widget.tpl);
+  late final Map<String, String> _defaults = GaetongModel.defaults(widget.tpl, station: widget.station);
   Timer? _saveTimer;
   bool _savingCenter = false;
   // [돌아가서 입력] → 빠진 첫 칸으로 이동 + 주황 테두리 (3초)
@@ -764,12 +887,14 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
           draftId: '',
           kind: '개통',
           onCompleted: _onCompleted,
+          onUndoCompleted: _onUndoCompleted,
           // 미리보기에서 뺀 사진은 입력 화면 목록에서도 뺌
           onRemovePhoto: (path) {
             for (final l in _photos.values) {
               l.remove(path);
             }
             _changed();
+            _restoreIfUnused(path);
           },
         ),
       ),
@@ -793,6 +918,22 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       photos: _photos.map((k, v) => MapEntry(k, List.of(v))),
       savedAt: DateTime.now(),
     ));
+    // NIA측정 → 호시험 대상으로 Firebase 에 남김
+    if (m.hasSensing && m.isNia) {
+      _niaId = NiaService.add(names: m.names, tplName: widget.tpl.name, tech: widget.tpl.tech, body: m.buildBody());
+    }
+  }
+
+  String? _niaId;
+
+  // 완료 처리 뒤 [못 올림] → 임시저장 다시 저장 + NIA 기록 지움
+  //   (완료 기록은 남겨 둠: 지우면 앱 보관 사진까지 지워지므로)
+  void _onUndoCompleted() {
+    _saveDraft();
+    if (_niaId != null) {
+      NiaService.cancel(_niaId!);
+      _niaId = null;
+    }
   }
 
   // ---------------- 사진 ----------------
@@ -802,7 +943,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       context,
       MaterialPageRoute(
         builder: (_) => SurveyCameraScreen(
-          station: m.names.isNotEmpty ? m.names.first : widget.station,
+          station: _photoStation,
           baseName: stamp.isEmpty ? '${widget.tpl.name}_개통' : '${widget.tpl.name}_$stamp',
           label: '${widget.tpl.name} · $label',
           startNumber: (_photos[key]?.length ?? 0) + 1,
@@ -822,6 +963,10 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
   Future<void> _pickPhotos(String key, [String stamp = '']) =>
       _pickGallery(key, stamp, stamp.isEmpty ? '${widget.tpl.name}_개통' : '${widget.tpl.name}_$stamp', null);
 
+  // 사진 폴더·파일 이름에 쓰는 국소명: 긴 이름은 앞 (주)(LSK) 같은 괄호와 끝 장비 글자를 빼고 줄임
+  //   (주)(LSK)의왕센트라인데시앙104동B1GSS-A → 데시앙104동B1GSS-A (장비별 폴더)
+  String get _photoStation => SiteNameService.folderName(m.names.isNotEmpty ? m.names.first : widget.station);
+
   // 앱 폴더 사본 이름 'ga<사진id>_원래이름' 에서 사진 id 꺼내기 (✓ 표시용)
   static final _gaId = RegExp(r'/ga(\d+)_[^/]*$');
   String? _assetId(String path) => _gaId.firstMatch(path)?.group(1);
@@ -830,7 +975,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
     final st = await AppGallery.ask(); // all / limited / denied
     if (!mounted) return;
     if (st == 'denied') return _pickSystem(key, stamp);
-    final station = m.names.isNotEmpty ? m.names.first : widget.station;
+    final station = _photoStation;
     final used = <String, String>{};
     _photos.forEach((k, l) {
       for (final p in l) {
@@ -878,7 +1023,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
   //   이름은 카메라 사진과 같은 규칙, 이미 그 폴더에 있는 사진은 그대로
   //   거부하거나 안드로이드 10 이하면 옮기지 않고 국소명 폴더에 복사
   Future<void> _moveToFolder(List<String> add, Map<String, AssetEntity> assets, Set<String> have, String base, int firstNo, String stamp) async {
-    final station = m.names.isNotEmpty ? m.names.first : widget.station;
+    final station = _photoStation;
     final folder = SurveyPhotoService.safeName(station);
     final target = 'DCIM/F2개통/$folder';
     final ids = <String>[], names = <String>[], paths = <String>[];
@@ -898,9 +1043,100 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       paths.add(p);
     }
     if (ids.isEmpty) return;
+    const ch = MethodChannel('f2telecom/gallery');
+    Future<Map<dynamic, dynamic>> manage() async {
+      try {
+        return await ch.invokeMethod<Map<dynamic, dynamic>>('canManageMedia') ?? const {};
+      } catch (_) {
+        return const {};
+      }
+    }
+
+    // '매번 묻지 않게' (휴대폰 설정 > 미디어 관리 앱 > F2텔레콤 허용) 가 되어 있으면 안내·확인창 없이 바로 옮김
+    final mm = await manage();
+    if (!mounted) return;
+    if (mm['granted'] != true) {
+      // 안드로이드 확인창('사진 N개를 수정하도록 허용')은 문구를 바꿀 수 없어서, 그 전에 무엇을 하는지 먼저 안내
+      final supported = mm['supported'] == true;
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (c) => AlertDialog(
+          title: Text('사진 ${ids.length}장을 국소 폴더로 옮길까요?'),
+          content: Text('갤러리의 F2개통/$folder 폴더로 정리합니다.\n\n'
+              '• 옮기기: 다음에 뜨는 안드로이드 확인창에서 [허용]을 누르면 원본 사진이 이 폴더로 옮겨져요. (카메라 앨범에서는 빠져요)\n'
+              '  확인창에서 [거부]를 누르면 원본은 그대로 두고 이 폴더에 복사해요.\n'
+              '• 복사만: 확인창 없이 원본은 그대로 두고 이 폴더에 복사해요.'
+              '${supported ? '\n• 매번 묻지 않게 설정: 휴대폰 설정에서 F2텔레콤을 한 번 허용해 두면, 다음부터 이 안내와 확인창 없이 바로 옮겨요.' : ''}'),
+          // 버튼은 위아래로: '매번 묻지 않게 설정'을 맨 위 파란 버튼으로 (먼저 누르도록), 그다음 옮기기, 복사만
+          actions: [
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (supported)
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(c, 'setup'),
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: _indigo, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
+                  child: const Text('매번 묻지 않게 설정 (추천)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              const SizedBox(height: 6),
+              supported
+                  ? OutlinedButton(
+                      onPressed: () => Navigator.pop(c, 'move'),
+                      style: OutlinedButton.styleFrom(foregroundColor: _indigo, minimumSize: const Size.fromHeight(44)),
+                      child: const Text('이번만 옮기기'),
+                    )
+                  : ElevatedButton(
+                      onPressed: () => Navigator.pop(c, 'move'),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: _indigo, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
+                      child: const Text('옮기기'),
+                    ),
+              TextButton(onPressed: () => Navigator.pop(c, 'copy'), child: const Text('복사만')),
+            ]),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'copy' || choice == null) {
+        await _copyToFolder(paths, have, base, firstNo, stamp);
+        return;
+      }
+      if (choice == 'setup') {
+        // 설정 화면 열기 → 돌아와서 [계속] (허용했으면 확인창 없이, 안 했으면 확인창으로 옮김)
+        try {
+          await ch.invokeMethod('openManageMedia');
+        } catch (_) {}
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (c) => AlertDialog(
+            title: const Text('매번 묻지 않게 설정'),
+            content: const Text('열린 설정 화면에서 F2텔레콤을 [허용]으로 바꾼 뒤 이 화면으로 돌아와 [계속]을 눌러주세요.\n'
+                '(설정 > 애플리케이션 > 특별한 접근 > 미디어 관리 앱 > F2텔레콤)'),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(c),
+                style: ElevatedButton.styleFrom(backgroundColor: _indigo, foregroundColor: Colors.white),
+                child: const Text('계속'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if ((await manage())['granted'] == true && mounted) {
+          _toast(context, '설정 완료 · 다음부터는 묻지 않고 바로 옮겨요');
+        }
+      }
+    }
+    // 빼기 하면 원래 자리로 되돌릴 수 있게 원래 폴더·이름 적어 두기 (실사와 같은 방식)
+    await GalleryMoveStore.remember({
+      for (final p in paths)
+        if (assets[p] != null) assets[p]!.id: (assets[p]!.relativePath ?? '', assets[p]!.title ?? ''),
+    });
     Map<dynamic, dynamic> res;
     try {
-      res = await const MethodChannel('f2telecom/gallery').invokeMethod<Map<dynamic, dynamic>>(
+      res = await ch.invokeMethod<Map<dynamic, dynamic>>(
               'moveImages', {'ids': ids, 'album': 'F2개통/$folder', 'names': names}) ??
           const {};
     } catch (e) {
@@ -921,7 +1157,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
   Future<void> _pickSystem(String key, String stamp) async {
     if (key == _sensingKey) return _pickSensingSystem();
     try {
-      final paths = await SurveyPhotoService.pickFromGallery(m.names.isNotEmpty ? m.names.first : widget.station);
+      final paths = await SurveyPhotoService.pickFromGallery(_photoStation);
       if (paths.isEmpty || !mounted) return;
       final add = await _checkDuplicates(key, paths);
       if (add == null || add.isEmpty || !mounted) return;
@@ -951,7 +1187,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
   // 갤러리에서 고른 사진을 국소명 폴더(DCIM/F2개통/<국소명>/)에 한 장 더 저장 (원본은 그대로)
   //   카메라 사진과 같은 이름 규칙, stamp 가 있으면 위쪽에 항목 이름 띠
   Future<void> _copyToFolder(List<String> add, Set<String> have, String baseName, int firstNo, String stamp) async {
-    final station = m.names.isNotEmpty ? m.names.first : widget.station;
+    final station = _photoStation;
     var no = firstNo, copied = 0, skipped = 0, failed = 0;
     for (final p in add) {
       final n = no++;
@@ -1089,12 +1325,28 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       start: idx,
       title: _slotName(key),
       noteOf: (i) => i < list.length ? (_dupNote[list[i]] ?? '') : '',
-      removeMessage: '이 칸의 사진 목록에서 빠지고, 밴드에도 안 올라가요.\n(휴대폰 갤러리에 저장된 사진은 그대로예요)',
+      removeMessage: '이 칸의 사진 목록에서 빠지고, 밴드에도 안 올라가요.\n'
+          '(갤러리에서 가져와 국소 폴더로 옮긴 사진은 원래 폴더로 되돌려요)',
       onRemove: (i) {
+        final p = list[i];
         list.removeAt(i);
         _changed();
+        _restoreIfUnused(p);
       },
     );
+  }
+
+  // 뺀 사진이 갤러리에서 옮겨 온 원본이고, 다른 칸에도 없으면 원래 폴더(카메라 등)로 되돌림 (실사와 같은 방식)
+  Future<void> _restoreIfUnused(String removed) async {
+    final id = GalleryMoveStore.idOf(removed);
+    if (id == null) return;
+    for (final l in _photos.values) {
+      for (final p in l) {
+        if (GalleryMoveStore.idOf(p) == id) return; // 다른 칸에서 아직 쓰는 사진
+      }
+    }
+    final msg = await GalleryMoveStore.restore(removed);
+    if (msg != null && mounted) _toast(context, msg);
   }
 
 
@@ -1144,6 +1396,14 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
             onPressed: _pickSensing,
           ),
         ]),
+        // 측정 장비: 기본 ACTA, NIA 로 올리면 호시험 대상
+        Row(children: [
+          const Text('측정', style: TextStyle(fontSize: 13, color: Color(0xFF5A5F6E))),
+          const SizedBox(width: 8),
+          _chip('ACTA측정', !m.isNia, () => m.setVal(r'$measure', '')),
+          const SizedBox(width: 6),
+          _chip('NIA측정', m.isNia, () => m.setVal(r'$measure', 'NIA')),
+        ]),
         if (list.isNotEmpty) _thumbs(_sensingKey),
       ]),
     );
@@ -1154,7 +1414,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
 
   Future<void> _pickSensingSystem() async {
     try {
-      final paths = await SurveyPhotoService.pickFromGallery(m.names.isNotEmpty ? m.names.first : widget.station);
+      final paths = await SurveyPhotoService.pickFromGallery(_photoStation);
       if (paths.isEmpty || !mounted) return;
       final add = await _checkDuplicates(_sensingKey, paths);
       if (add == null || add.isEmpty || !mounted) return;
@@ -1379,6 +1639,49 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
         break;
       }
 
+      case 'pipe': {
+        // 방수관: LTE용 / 5G용 (섞어 쓸 수 있음, 종류마다 수량) · 미사용
+        final nu = m.pipeNone(key);
+        final ts = m.pipeTypes(key);
+        void toggle(String t) {
+          if (m.pipeOne) {
+            // 5G: 종류 하나만 (수량은 개통 장비 수)
+            m.setVals({'$key.t': t == m.defLG ? '' : t, '$key.nu': '', key: ''});
+            return;
+          }
+          final nx = ts.contains(t) ? ts.where((x) => x != t).toList() : [...ts, t];
+          final o = <String, String>{'$key.t': nx.isEmpty ? '-' : ['L', 'G'].where(nx.contains).join(','), '$key.nu': ''};
+          if (m.v(key) == '미사용') o[key] = '';
+          // 예전 저장값(2EA)은 그 종류 칸으로 옮겨 둠
+          if (m.v(key).isNotEmpty && m.v(key) != '미사용') {
+            o['$key.${m.defLG}'] = m.pipeQty(key, m.defLG);
+            o[key] = '';
+          }
+          m.setVals(o);
+        }
+
+        rf.rows.add(_row([
+          for (final t in ['L', 'G']) _chip(GaetongModel.lteG[t]!, !nu && ts.contains(t), () => nu ? m.setVals({'$key.nu': '', key: '', '$key.t': t}) : toggle(t)),
+          _chip('미사용', nu, () => m.setVals({'$key.nu': nu ? '' : '1', if (m.v(key) == '미사용') key: ''})),
+        ]));
+        if (!nu && !m.pipeOne) {
+          for (final t in ts) {
+            final q = m.pipeQty(key, t);
+            rf.rows.add(_row([
+              _txt(GaetongModel.lteG[t]!, 'badge'),
+              // RRU 는 보통 2개, DBRRU 만 3개까지
+              for (final op in ['1EA', '2EA', '3EA']) _chip(op, q == op, () => m.setVals({'$key.$t': op, if (m.v(key).isNotEmpty) key: ''})),
+            ], done: q.isNotEmpty));
+          }
+          if (ts.isEmpty) rf.rows.add(_txt('LTE용 / 5G용 중 쓴 방수관을 고르세요', 'hint'));
+        }
+        rf.note = m.pipeOne
+            ? '장비마다 1개라 종류만 고르면 돼요 · 수량은 개통 ${tpl.unit} 수(${units.length}EA)로 올라가요'
+            : '기본은 장비 1식당 1EA · 2개·3개 썼으면 바꾸세요 · LTE용·5G용을 같이 썼으면 둘 다 고르기';
+        rf.preview = m.out(it, key).join('\n');
+        break;
+      }
+
       case 'qtyNu': {
         final nu = m.v('$key.nu').isNotEmpty;
         rf.rows.add(_row([
@@ -1545,6 +1848,42 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       }
 
       case 'sfpMulti': {
+        final pon = it.pon ? m.ponType() : null;
+        if (pon != null) {
+          // ---- 4G RRU + PON: 여러 개 선택 대신 PON SFP 선택 (2.0 = 10G 고정 + 번호 / 3.1 = 10G·25G + 구분 + 번호) ----
+          final spK = '$key.p.sp', gK = '$key.p.pg', chK = '$key.p.ch';
+          final g = m.v(gK);
+          rf.rows.add(_row([
+            _txt(pon.isEmpty ? 'PON' : 'PON $pon', 'badge'),
+            if (pon.isEmpty) _txt('신규 광공유모듈에서 PON 종류(2.0/3.1)를 먼저 선택', 'warn'),
+            if (pon == '2.0') ...[
+              _txt('10G', 'badge'),
+              _br(),
+              _txt('번호', 'head'),
+              for (final op in GaetongModel.ponChannels) _chip(op, m.v(chK) == op, () => m.setVal(chK, m.v(chK) == op ? '' : op)),
+            ],
+            if (pon == '3.1') ...[
+              for (final op in ['10G', '25G']) _chip(op, m.v(spK) == op, () => m.setVal(spK, m.v(spK) == op ? '' : op)),
+              _br(),
+              _txt('구분', 'head'),
+              for (final gg in const [('B=C,D', 'C,D'), ('E=A,B', 'A,B')])
+                _chip(gg.$1, g == gg.$2, () => m.setVals({gK: g == gg.$2 ? '' : gg.$2, chK: ''})),
+              if (g.isNotEmpty) ...[
+                _br(),
+                _txt('번호', 'head'),
+                for (final op in GaetongModel.ponChannels)
+                  _chip('$op($g)', m.v(chK) == op, () => m.setVal(chK, m.v(chK) == op ? '' : op)),
+              ],
+            ],
+          ], done: m.ponMultiDone(key, pon)));
+          rf.note = pon == '2.0'
+              ? 'PON 2.0 은 10G · 번호를 고르면 완료'
+              : pon == '3.1'
+                  ? 'PON 3.1 은 10G/25G · B=C,D 또는 E=A,B · 번호를 모두 골라야 완료'
+                  : '';
+          rf.preview = m.sfpMultiFmt(it, key);
+          break;
+        }
         final sel = m.sfpMultiSel(key);
         final ids = [for (var i = 0; i < it.opts.length; i++) '$i', 'e'];
         String name(String id) => id == 'e' ? '기타' : it.opts[int.parse(id)];
@@ -1583,15 +1922,25 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
         final plain = !on && !ex && !nu;
         // 기타·기존활용·미사용은 셋 중 하나만
         void pick(String k, bool cur) => m.setVals({'$key.o': '', '$key.ex': '', '$key.nu': '', '$key.$k': cur ? '' : '1'});
+        final at = m.alarmT('$key.t');
         rf.rows.add(_row([
-          if (plain) ...[_inp('$key.len', '길이', width: 64, numeric: true), _txt('M'), _txt('×', 'head'), ..._chipsFor('$key.q', ['1', '2', '3'])],
+          if (plain) ...[
+            for (final t in ['L', 'G']) _chip(GaetongModel.lteG[t]!, at == t, () => m.setVal('$key.t', t == m.defLG ? '' : t)),
+            _br(),
+          ],
+          if (plain) ...[_inp('$key.len', '길이', width: 64, numeric: true), _txt('M'), _txt('×1EA')],
           if (plain) _br(),
           _chip('기타', on, () => pick('o', on)),
           _chip('기존활용', ex, () => pick('ex', ex)),
           _chip('미사용', nu, () => pick('nu', nu)),
-          if (on) ...[_br(), _inp('$key.etc', '예: 신형800 전용1')],
+          if (on) ...[
+            _br(),
+            for (final op in GaetongModel.alarmEtcOpts) _chip(op, m.v('$key.etc') == op, () => m.setVal('$key.etc', m.v('$key.etc') == op ? '' : op)),
+            _br(),
+            _inp('$key.etc', '직접 입력'),
+          ],
         ]));
-        rf.note = '수량을 안 고르면 1개로 표시돼요';
+        rf.note = '장비당 1개 (×1EA 고정) · 안 썼으면 미사용';
         rf.preview = m.out(it, key).join('\n');
         break;
       }
@@ -1679,12 +2028,32 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
           for (final n in [1, 2, 3, 4])
             _chip('${u}_$n', units.contains(n), () => units.contains(n) ? m.removeUnit(n) : m.addUnit(n)),
         ]));
-        rf.note = '개통한 장비만 고르세요. SFP·알람·케이블 칸이 같이 늘고 줄며, 밴드에는 고른 것만 올라가요.';
+        rf.note = '국소명 줄에 맞춰 자동으로 골라져 있어요. 다르면 눌러서 바꾸세요. SFP·알람·케이블 칸이 같이 늘고 줄며, 밴드에는 고른 것만 올라가요.';
         break;
       }
 
       case 'sfpU': {
         final mod = m.modBase();
+        // CC SFP 칩 (여러 개): 1270/1330 · 1330/1270
+        List<Widget> ccSfpChips() {
+          final sel = m.ccSfpSel(key);
+          return [
+            for (final op in GaetongModel.ccSfps)
+              _chip(op, sel.contains(op), () {
+                final nx = sel.contains(op) ? sel.where((x) => x != op).toList() : [...sel, op];
+                m.setVal('$key.ccs', GaetongModel.ccSfps.where(nx.contains).join(','));
+              }),
+          ];
+        }
+
+        if (m.ccMod()) {
+          // GIRO + 광공유모듈 CC: CC SFP 만 고름 → 밴드 자재내역에 'CC SFP : 1270/1330 *1EA'
+          rf.rows.add(_row([_txt('CC', 'badge'), _br(), _txt('CC SFP', 'head'), ...ccSfpChips()],
+              title: 'CC SFP', done: m.sfpDone(key, 1)));
+          rf.note = '광공유모듈이 CC라서 CC SFP만 고르면 돼요 (여러 개 가능, 각 1EA)\n밴드: 광사업자 옆 (CC) · 자재내역에 CC SFP';
+          rf.preview = m.ccMatLines().join('\n');
+          break;
+        }
         // 다른 장비에서 이미 고른 SFP 번호는 못 고름
         List<Widget> noChips(int n) {
           final kk = '$key.$n.no';
@@ -1695,9 +2064,41 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
                   : _chip(op, m.val(kk) == op, () => m.setVal(kk, m.val(kk) == op ? '' : op)),
           ];
         }
+        final pon = m.ponType(); // PON 이면 '2.0' / '3.1' / ''(종류 미선택), 아니면 null
         for (final n in units) {
           final ck = '$key.$n.cc';
           final ccOn = n > 1 && m.v(ck).isNotEmpty;
+          if (pon != null && !ccOn) {
+            // ---- PON: 2.0 = 10G 고정 + 번호 / 3.1 = 10G·25G + B=C,D·E=A,B + 번호 ----
+            final chK = '$key.$n.ch', gK = '$key.$n.pg';
+            final g = m.v(gK);
+            rf.rows.add(_row([
+              _txt(pon.isEmpty ? 'PON' : 'PON $pon', 'badge'),
+              if (it.cc && n > 1) _chip('CC', ccOn, () => m.setVal(ck, ccOn ? '' : '1')),
+              if (pon.isEmpty) _txt('광공유모듈에서 PON 종류(2.0/3.1)를 먼저 선택', 'warn'),
+              if (pon == '2.0') ...[
+                _txt('10G', 'badge'),
+                _br(),
+                _txt('번호', 'head'),
+                for (final op in GaetongModel.ponChannels) _chip(op, m.v(chK) == op, () => m.setVal(chK, m.v(chK) == op ? '' : op)),
+              ],
+              if (pon == '3.1') ...[
+                for (final op in ['10G', '25G'])
+                  _chip(op, m.sfpSp(key, n) == op, () => m.setVal('$key.$n.sp', m.v('$key.$n.sp') == op ? '' : op)),
+                _br(),
+                _txt('구분', 'head'),
+                for (final gg in const [('B=C,D', 'C,D'), ('E=A,B', 'A,B')])
+                  _chip(gg.$1, g == gg.$2, () => m.setVals({gK: g == gg.$2 ? '' : gg.$2, chK: ''})),
+                if (g.isNotEmpty) ...[
+                  _br(),
+                  _txt('번호', 'head'),
+                  for (final op in GaetongModel.ponChannels)
+                    _chip('$op($g)', m.v(chK) == op, () => m.setVal(chK, m.v(chK) == op ? '' : op)),
+                ],
+              ],
+            ], title: m.single ? 'SFP $u' : 'SFP ${u}_$n', onRemove: m.single ? null : unitRm(n), done: m.sfpDone(key, n)));
+            continue;
+          }
           rf.rows.add(_row([
             ccOn ? _txt('CC', 'badge') : (mod.isNotEmpty ? _txt(mod, 'badge') : _txt('광공유모듈을 먼저 선택', 'warn')),
             if (it.cc && n > 1) _chip('CC', ccOn, () => m.setVal(ck, ccOn ? '' : '1')),
@@ -1707,10 +2108,26 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
             _br(),
             _txt('번호', 'head'),
             ...noChips(n),
-          ], title: 'SFP ${u}_$n', onRemove: unitRm(n), done: m.sfpDone(key, n)));
+          ], title: m.single ? 'SFP $u' : 'SFP ${u}_$n', onRemove: m.single ? null : unitRm(n), done: m.sfpDone(key, n)));
         }
-        unitAdd();
-        rf.note = '10G/25G와 번호를 둘 다 골라야 완료 · 첫 번째 장비의 10G/25G가 나머지에도 자동으로 들어가요';
+        if (m.single) {
+          // GIRO: [CC추가] → CC SFP (처음엔 1270/1330 자동)
+          final on = m.v('$key.cca').isNotEmpty;
+          rf.rows.add(_row([
+            _chip('CC추가', on, () => m.setVals({'$key.cca': on ? '' : '1', '$key.ccs': on ? '' : '1270/1330'})),
+            if (on) ...[_br(), _txt('CC SFP', 'head'), ...ccSfpChips()],
+          ], title: on ? 'CC SFP' : null, done: on && m.ccSfpSel(key).isNotEmpty));
+        } else {
+          unitAdd();
+        }
+        rf.note = pon == '2.0'
+            ? 'PON 2.0 은 10G · 번호를 고르면 완료'
+            : pon == '3.1'
+                ? 'PON 3.1 은 10G/25G · B=C,D 또는 E=A,B · 번호를 모두 골라야 완료 · 첫 번째 장비의 10G/25G가 나머지에도 자동'
+                : m.single
+                    ? '10G/25G와 번호를 둘 다 골라야 완료'
+                    : '10G/25G와 번호를 둘 다 골라야 완료 · 첫 번째 장비의 10G/25G가 나머지에도 자동으로 들어가요';
+        if (m.single) rf.note += '\nCC도 쓰면 [CC추가] → CC SFP (1270/1330 자동, 바꿀 수 있음)';
         if (it.cc && units.length > 1) rf.note += '\n2번부터 [CC]를 누르면 모듈 대신 CC로 표시돼요';
         rf.preview = m.out(it, key).join('\n');
         break;
@@ -1732,7 +2149,11 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
         if (!none) {
           for (final n in au) {
             final p = '$key.$n.';
+            final at = m.alarmT('${p}t');
             rf.rows.add(_row([
+              // 장비마다 하나: LTE용 / 5G용
+              for (final t in ['L', 'G']) _chip(GaetongModel.lteG[t]!, at == t, () => m.setVal('${p}t', t == m.defLG ? '' : t)),
+              _br(),
               _inp('${p}len', '길이', width: 64, numeric: true),
               _txt('M'),
               _chip('시설팀 포설', m.v('${p}fac').isNotEmpty, () => m.setVal('${p}fac', m.v('${p}fac').isNotEmpty ? '' : '1')),
@@ -1901,10 +2322,10 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       final c = <Widget>[
         _inp('${p}ut', u.id == 'etc' ? '사용처 직접 입력' : '사용처 문구', display: m.matUsage(it, p, u.id)),
       ];
-      // 4G RRU 리모트 기타: 2.6G용 OJC / 800전용OJP (길이·실거리·타입 없이 수량만)
+      // 4G RRU 리모트 기타: 2.6G용 OJC / 800전용OJC (길이·실거리·타입 없이 수량만)
       final kinds = u.id == 'etc' ? m.etcKinds(it) : const <String>[];
       if (kinds.isNotEmpty) {
-        final kind = m.v('${p}kind');
+        final kind = m.v('${p}kind').replaceAll('OJP', 'OJC');
         c.addAll([
           _br(),
           for (final k in kinds) _chip(k, kind == k, () => m.setVal('${p}kind', kind == k ? '' : k), rect: true),
@@ -1914,12 +2335,12 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
           return c;
         }
       }
-      // 중심국: 케이블을 그대로 쓰면 [기존활용] → 타입·길이 입력 없이 완료, 밴드에 '기존활용'
-      if (!it.remote && m.v('${p}ex').isNotEmpty) {
+      // 중심국·리모트 공통: 케이블을 그대로 쓰면 [기존활용] → 타입·길이 입력 없이 완료, 밴드에 '기존활용 [사용처]'
+      if (m.v('${p}ex').isNotEmpty) {
         c.addAll([_br(), _chip('기존활용', true, () => m.setVal('${p}ex', ''), rect: true), _txt('타입·길이 없이 "기존활용"으로 올라가요', 'hint')]);
         return c;
       }
-      final exChip = it.remote ? null : _chip('기존활용', false, () => m.setVal('${p}ex', '1'), rect: true);
+      final Widget? exChip = _chip('기존활용', false, () => m.setVal('${p}ex', '1'), rect: true);
       if (u.fixed) {
         c.addAll([_br(), _txt('(파) 2C LC/PC-LC/PC 고정', 'badge'), if (exChip != null) exChip]);
       } else if ((u.def != null || u.rdef) && m.v('${p}edit').isEmpty) {
@@ -1980,6 +2401,16 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
     }
 
     final top = <Widget>[_txt('사용처 선택 (여러 개)', 'head'), _br()];
+    // 사용처 [기존활용]: 이 칸 자재를 전부 기존 것 그대로 → 입력 완료, 밴드에는 안 올라감
+    if (m.matAllEx(key)) {
+      rf.rows.add(_row([
+        ...top,
+        _chip('기존활용', true, () => m.setVal('$key.allEx', ''), rect: true),
+        _txt('자재를 모두 기존 것 그대로 써서 밴드에는 안 올라가요', 'hint'),
+      ], done: true));
+      rf.note = '[기존활용]을 다시 누르면 사용처를 고를 수 있어요';
+      return;
+    }
     String lastG = '';
     for (final x in all.where((x) => x.id != 'etc' && !(x.id == 'ls' && lshOn))) {
       if (x.grp != null && x.grp != lastG) {
@@ -1995,6 +2426,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       final nextN = etcs.fold<int>(0, (a, x) => (int.tryParse(x.substring(3)) ?? 0) > a ? int.parse(x.substring(3)) : a) + 1;
       top.add(_chip('+ 기타', false, () => m.matToggle(it, key, 'etc$nextN', true)));
     }
+    top.add(_chip('기존활용', false, () => m.setVal('$key.allEx', '1'), rect: true));
     rf.rows.add(_row(top));
     final ents = m.matEntries(it, key);
     var etcNo = 0;
@@ -2005,8 +2437,8 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
     }
     if (ents.isEmpty) rf.rows.add(_row([_txt('위에서 사용처를 고르면 입력칸이 생겨요', 'hint')]));
     rf.note = it.remote
-        ? '사용처를 고르면 기본 타입이 자동으로 들어가요. [타입 변경]으로 바꿀 수 있어요.'
-        : '사용처의 층은 국사정보에서 고른 층으로 자동 표시돼요. 문구는 직접 고칠 수 있어요.';
+        ? '사용처를 고르면 기본 타입이 자동으로 들어가요. [타입 변경]으로 바꿀 수 있어요.\n케이블을 그대로 쓰면 사용처마다 [기존활용] → 밴드에 "기존활용 [사용처]" · 위쪽 [기존활용]은 전부 기존 것이라 밴드에 안 올라가요'
+        : '사용처의 층은 국사정보에서 고른 층으로 자동 표시돼요. 문구는 직접 고칠 수 있어요.\n위쪽 [기존활용]은 자재를 전부 기존 것으로 써서 밴드에 안 올라가요';
     rf.preview = m.matLines(it, key).join('\n');
   }
 
@@ -2163,7 +2595,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
               decoration: BoxDecoration(color: const Color(0xFFF1F8E9), borderRadius: BorderRadius.circular(6)),
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 const Text('밴드 표시', style: TextStyle(fontSize: 11, color: Color(0xFF33691E))),
-                Text(rf.preview, style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF1B5E20))),
+                Text(GaetongModel.fmtX(rf.preview), style: const TextStyle(fontSize: 13, height: 1.5, color: Color(0xFF1B5E20))),
               ]),
             ),
         ]);
@@ -2268,13 +2700,11 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
       child: Scaffold(
         backgroundColor: const Color(0xFFF5F5F7),
         appBar: AppBar(
-          backgroundColor: _indigo,
-          foregroundColor: Colors.white,
           leading: IconButton(icon: const Icon(Icons.arrow_back), onPressed: _onBack),
           title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text('개통 ${widget.tpl.name}', style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
             Text(names.isEmpty ? '' : names.first + (names.length > 1 ? ' 외 ${names.length - 1}' : ''),
-                style: const TextStyle(fontSize: 12, color: Color(0xFFC5CAE9)), overflow: TextOverflow.ellipsis),
+                style: const TextStyle(fontSize: 12, color: Color(0xFF6B7083)), overflow: TextOverflow.ellipsis),
           ]),
           actions: [
             TextButton(
@@ -2283,7 +2713,7 @@ class _GaetongFormScreenState extends State<GaetongFormScreen> {
                 await _saveDraft();
                 if (context.mounted) _toast(context, '임시저장되었습니다. (입력할 때마다 자동 저장돼요)');
               },
-              child: const Text('임시저장', style: TextStyle(color: Colors.white)),
+              child: const Text('임시저장'),
             ),
           ],
         ),

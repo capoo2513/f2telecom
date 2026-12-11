@@ -8,7 +8,7 @@ import 'package:photo_manager/photo_manager.dart';
 //  - 휴대폰 사진을 앨범·날짜별로 보여줌
 //  - 이미 다른 칸에 넣은 사진: 흐리게 + 아래 초록 띠 '✓ 칸 이름'
 //  - 지금 고른 사진: 오른쪽 위 ①②③ (고른 순서)
-//  - [넣은 사진 숨기기] / '일부 사진만 허용' 이면 [사진 더 고르기]
+//  - '일부 사진만 허용' 이면 [사진 더 고르기]  (넣은 사진 숨기기는 뺌 — ✓ 표시로 충분)
 //  돌려주는 값: 고른 순서대로 AssetEntity 목록 (취소하면 null)
 //  사진 권한이 없으면 open() 이 false 를 돌려줌 → 부르는 쪽에서 기본 사진 선택기로
 // ============================================================
@@ -65,7 +65,6 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
   bool _end = false;
   bool _loading = false;
   final List<AssetEntity> _sel = [];
-  bool _hideUsed = false;
   final Map<String, Future<Uint8List?>> _thumbs = {};
   final ScrollController _sc = ScrollController();
   late bool _limited = widget.limited;
@@ -128,18 +127,36 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
         _info = '허용 상태 ${r['state']} · 안드로이드 API ${r['sdk']} · 사진 ${r['images'] == true ? '모두' : '안 됨'} · 선택 사진 ${r['selected'] == true ? '있음' : '없음'}';
       } catch (_) {}
     }
-    // '전체' 먼저, 나머지는 이름순 (카메라·스크린샷·F2개통 국소명 폴더 등)
-    list.sort((a, b) => a.isAll ? -1 : b.isAll ? 1 : a.name.compareTo(b.name));
-    AssetPathEntity? start = list.isEmpty ? null : list.first;
+    // 순서: 카메라(휴대폰 카메라로 찍은 사진) → 전체 → 나머지 이름순 (스크린샷·F2개통/F2실사 국소명 폴더 등)
+    // 처음 열리는 앨범: 카메라 (최근에 찍은 사진부터 보여서 고르기 쉬움, 2026-11-06 실사·개통 공통)
+    //   센싱처럼 startAlbum 을 주면 그 앨범 (예: 'screenshot'), 카메라 앨범이 없는 폰은 전체
+    bool isCamera(AssetPathEntity a) {
+      final n = a.name.toLowerCase();
+      return !a.isAll && (n == 'camera' || n == '카메라' || n.contains('camera'));
+    }
+
+    int rank(AssetPathEntity a) => isCamera(a) ? 0 : (a.isAll ? 1 : 2);
+    list.sort((a, b) {
+      final r = rank(a) - rank(b);
+      return r != 0 ? r : a.name.compareTo(b.name);
+    });
+    AssetPathEntity? start;
     final want = widget.startAlbum?.toLowerCase();
-    if (want != null) {
+    for (final a in list) {
+      if (want != null ? (!a.isAll && a.name.toLowerCase().contains(want)) : isCamera(a)) {
+        start = a;
+        break;
+      }
+    }
+    if (start == null) {
       for (final a in list) {
-        if (!a.isAll && a.name.toLowerCase().contains(want)) {
+        if (a.isAll) {
           start = a;
           break;
         }
       }
     }
+    start ??= list.isEmpty ? null : list.first;
     setState(() => _albums = list);
     if (start != null) await _open(start);
   }
@@ -207,7 +224,7 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
 
   @override
   Widget build(BuildContext context) {
-    final shown = _assets.where((e) => !_hideUsed || !widget.used.containsKey(e.id) || _sel.any((x) => x.id == e.id)).toList();
+    final shown = _assets;
     // 날짜별 묶음
     final groups = <MapEntry<String, List<AssetEntity>>>[];
     for (final e in shown) {
@@ -219,11 +236,9 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
 
     return Scaffold(
       appBar: AppBar(
-        backgroundColor: _indigo,
-        foregroundColor: Colors.white,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('사진 선택', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
-          Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Colors.white70)),
+          Text(widget.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12, color: Color(0xFF6B7083))),
         ]),
       ),
       body: Column(children: [
@@ -248,7 +263,7 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
                 Padding(
                   padding: const EdgeInsets.only(right: 6),
                   child: ChoiceChip(
-                    label: Text(a.isAll ? '전체' : a.name),
+                    label: Text(a.isAll ? '전체' : (a.name.toLowerCase() == 'camera' ? '카메라' : a.name)),
                     selected: _album?.id == a.id,
                     onSelected: (_) => _open(a),
                     selectedColor: _indigo,
@@ -259,24 +274,14 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
             ],
           ),
         ),
-        // 안내 + 숨기기
+        // 안내
         Padding(
-          padding: const EdgeInsets.fromLTRB(10, 2, 8, 4),
+          padding: const EdgeInsets.fromLTRB(10, 4, 8, 6),
           child: Row(children: [
             _dot(_green, '✓'),
             const Text(' 이미 넣은 사진   ', style: TextStyle(fontSize: 12, color: Color(0xFF5F6473))),
             _dot(_indigo, '1'),
             const Text(' 고른 순서', style: TextStyle(fontSize: 12, color: Color(0xFF5F6473))),
-            const Spacer(),
-            FilterChip(
-              label: Text(_hideUsed ? '넣은 사진 보이기' : '넣은 사진 숨기기', style: TextStyle(fontSize: 12, color: _hideUsed ? Colors.white : _green)),
-              selected: _hideUsed,
-              onSelected: (v) => setState(() => _hideUsed = v),
-              selectedColor: _green,
-              showCheckmark: false,
-              side: const BorderSide(color: _green),
-              visualDensity: VisualDensity.compact,
-            ),
           ]),
         ),
         Expanded(
@@ -300,13 +305,6 @@ class _AppGalleryPageState extends State<AppGalleryPage> with WidgetsBindingObse
                         ),
                       ),
                     ],
-                    if (groups.isEmpty && _assets.isNotEmpty)
-                      const SliverToBoxAdapter(
-                        child: Padding(
-                          padding: EdgeInsets.all(30),
-                          child: Center(child: Text('이 앨범에는 아직 안 넣은 사진이 없어요', style: TextStyle(color: Color(0xFF5F6473)))),
-                        ),
-                      ),
                     const SliverToBoxAdapter(child: SizedBox(height: 12)),
                   ],
                 ),

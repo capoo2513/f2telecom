@@ -16,6 +16,7 @@ analyzer:
     - windows/**
     - macos/**
     - linux/**
+    - _backup_*/**   # 예전 코드 백업 폴더는 검사하지 않음 (가짜 오류 방지)
 include: package:flutter_lints/flutter.yaml
 
 linter:

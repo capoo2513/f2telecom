@@ -14,6 +14,7 @@ class GItem {
   String? id, def, ph, form, after, before, ref;
   String? matsFrom, attFrom, trayFrom, rmatsFrom, shelfFrom, sunFrom;
   bool half, noLabel, opt, fold, lsh, remote, gap, cc, giro, inline, hidden, noBody;
+  bool pon; // sfpMulti: 광공유모듈이 PON 이면 PON 2.0/3.1 SFP 선택으로 바뀜 (4G RRU)
   List<String> subs, subForm, msOpts;
   int sub;
 
@@ -46,6 +47,7 @@ class GItem {
     this.inline = false,
     this.hidden = false,
     this.noBody = false,
+    this.pon = false,
     this.subs = const [],
     this.subForm = const [],
     this.msOpts = const [],
@@ -120,10 +122,11 @@ List<GTemplate> gaetongTemplates() {
   GItem mux(String after) => GItem('MUX SHELF위치', type: 'mux', id: 'mux', after: after);
   // 광사업자: 기본 선택 없음, 화면은 신규광공유모듈 아래 / 밴드 본문은 엑셀 양식 자리(after)
   GItem optCarrier(String after) => combo('광사업자', ['SKT', 'SKB', 'KT', 'LG'], ph: '선택 또는 입력', after: after);
-  GSection optBox({String after = 'mother'}) => GSection('광함체 · 공유모듈', [
+  //   cc: GIRO 만 신규광공유모듈에 'CC' (고르면 그 칸은 완료, SFP 는 CC SFP 만)
+  GSection optBox({String after = 'mother', bool cc = false}) => GSection('광함체 · 공유모듈', [
         GItem('미사용광함체', type: 'chips', opts: ['KT', 'LG', 'SKB'], opt: true),
         GItem('기존광공유모듈', type: 'module', opts: moda, id: 'oldMod', fold: true, opt: true),
-        GItem('신규광공유모듈', type: 'module', opts: moda, id: 'newMod'),
+        GItem('신규광공유모듈', type: 'module', opts: cc ? [...moda, 'CC'] : moda, id: 'newMod'),
         optCarrier(after),
       ]);
   GItem sticker() => choice('무선국스티커부착여부', ['완료', '미완료']);
@@ -155,7 +158,7 @@ List<GTemplate> gaetongTemplates() {
         optBox(after: 'mux'),
         GSection('개통 $unit', [GItem('개통 장비', type: 'units', noLabel: true)]),
         GSection('MUX · SFP', [mux('mother'), GItem('SFP', type: 'sfpU')]),
-        GSection('방수관 · 알람케이블', [choice('방수관', ['1EA', '2EA', '3EA', '4EA', '미사용']), GItem('알람케이블', type: 'alarmU')]),
+        GSection('방수관 · 알람케이블', [GItem('방수관', type: 'pipe'), GItem('알람케이블', type: 'alarmU')]),
         GSection('연동현황', [GItem('연동현황', type: 'link', noLabel: true)]),
         GSection('5G 케이블', [GItem('5G 케이블', type: 'cableU', noLabel: true)]),
         GSection('스티커 · 특이사항', [sticker(), note()]),
@@ -166,8 +169,9 @@ List<GTemplate> gaetongTemplates() {
 
   final giro = GTemplate('5G', 'GIRO', [
     basic(),
-    optBox(),
-    GSection('5G 장비', [GItem('개통 GIRO', type: 'units'), mux('note'), GItem('5G SFP', type: 'sfpU', cc: true)]),
+    optBox(cc: true),
+    // GIRO 는 한 장치씩 입력 → 개통 장비(_1~4) 선택 없음, SFP 도 'SFP GIRO' 한 줄
+    GSection('5G 장비', [mux('note'), GItem('5G SFP', type: 'sfpU', cc: true)]),
     GSection('4G 장비', [
       mhs(),
       GItem('SFP(4G)', type: 'pick', form: '4G SFP', opts: ['1310/1550 1SET', '1430/1490 1SET', '1350 6G 1SET', '1350D/1350R 1SET'])
@@ -181,9 +185,9 @@ List<GTemplate> gaetongTemplates() {
   final rru = GTemplate('4G', 'RRU', [
     basic(),
     optBox(),
-    GSection('장비', [GItem('SFP', type: 'sfpMulti', opts: ['35L/H', '59L/H', '27/41', '850'])]),
+    GSection('장비', [GItem('SFP', type: 'sfpMulti', pon: true, opts: ['35L/H', '59L/H', '27/41', '850'])]),
     // RRU: 방수관 '미사용' / 알람케이블 '기존활용' 도 고를 수 있음 (고르면 입력 완료)
-    GSection('방수관 · 알람케이블', [choice('방수관', ['1EA', '2EA', '3EA', '4EA', '미사용']), GItem('알람케이블', type: 'alarm1')]),
+    GSection('방수관 · 알람케이블', [GItem('방수관', type: 'pipe'), GItem('알람케이블', type: 'alarm1')]),
     GSection('정류기 연동현황',
         [GItem('정류기 연동현황', type: 'link', inline: true, noLabel: true, msOpts: ['800', '1.8', '2.1', '2.6'])]),
     GSection('스티커 · 특이사항', [sticker(), ringmux(), note()]),
@@ -376,9 +380,10 @@ class GaetongModel {
   }
 
   /// 처음 시작할 때 기본값
-  static Map<String, String> defaults(GTemplate tpl) {
+  ///   station 을 주면 국소명 줄로 개통 장비(AAU_1~4 등)를 자동 선택 → unitsFromNames
+  static Map<String, String> defaults(GTemplate tpl, {String station = ''}) {
     final m = GaetongModel(tpl, station: '', values: {}, centers: const [], onChanged: () {});
-    final d = <String, String>{r'$units': '1'};
+    final d = <String, String>{r'$units': tpl.eq == 'GIRO' ? '1' : unitsFromNames(station)};
     for (final x in m.items) {
       if (x.it.def != null) d[x.key] = x.it.def!;
       if (x.it.type == 'mother') d['${x.key}.r'] = '직결';
@@ -406,8 +411,37 @@ class GaetongModel {
 
   List<String> get names => station.split('\n').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
 
+  /// 국소명 줄로 개통 장비 자동 선택 (개통 화면에서 바꿀 수 있음)
+  ///   모든 줄 끝에 _1 _2 같은 번호가 있고 겹치지 않으면 → 그 번호 (…AAUD_1, …AAUD_2 → 1,2 / …AAUD_2 하나 → 2)
+  ///   번호가 없거나 겹치면 → 줄 수만큼 1부터 (GSS 3줄 → 1,2,3), 최대 4
+  static String unitsFromNames(String station) {
+    final lines = station.split('\n').map((x) => x.trim()).where((x) => x.isNotEmpty).toList();
+    if (lines.isEmpty) return '1';
+    final tail = RegExp(r'(_\d+)+$');
+    final nums = <int>{};
+    var ok = true;
+    for (final l in lines) {
+      final t = tail.firstMatch(l)?.group(0);
+      if (t == null) {
+        ok = false;
+        break;
+      }
+      for (final x in t.split('_').where((e) => e.isNotEmpty)) {
+        final n = int.parse(x);
+        if (n < 1 || n > 4 || !nums.add(n)) ok = false;
+      }
+    }
+    if (ok && nums.isNotEmpty) return (nums.toList()..sort()).join(',');
+    final c = lines.length.clamp(1, 4);
+    return [for (var i = 1; i <= c; i++) i].join(',');
+  }
+
   // ----- 개통 장비 번호 (AAU_1~4 공통) -----
+  /// GIRO: 한 장치씩 (번호 없이 'SFP GIRO')
+  bool get single => tpl.eq == 'GIRO';
+
   List<int> units() {
+    if (single) return const [1];
     final u = val(r'$units').split(',').where((x) => x.isNotEmpty).map(int.parse).toList()..sort();
     return u.isEmpty ? [1] : u;
   }
@@ -460,17 +494,106 @@ class GaetongModel {
     return '';
   }
 
+  /// PON 종류 (신규 광공유모듈 먼저, 없으면 기존): '2.0' / '3.1' / ''(종류 미선택) — PON 이 아니면 null
+  String? ponType() {
+    final nk = keyOf('newMod'), ok = keyOf('oldMod');
+    final k = (nk != null && v(nk).isNotEmpty) ? nk : ((ok != null && v(ok).isNotEmpty) ? ok : null);
+    if (k == null || v(k) != 'PON') return null;
+    return v('$k.sub');
+  }
+
+  /// PON SFP 번호 (2.0 / 3.1 공통, 이 순서대로)
+  static const ponChannels = ['27', '29', '33', '35', '41', '53', '43', '45', '47', '49', '51', '55'];
+
+  /// PON SFP 한 줄: 2.0 → 'PON 2.0용 10G 35' / 3.1 → 'PON 3.1용 25G 35(C,D)'
+  String sfpPonVal(String key, int n, String pon) {
+    final ch = v('$key.$n.ch');
+    if (pon == '2.0') return ch.isNotEmpty ? 'PON 2.0용 10G $ch' : '';
+    if (pon == '3.1') {
+      final sp = sfpSp(key, n), g = v('$key.$n.pg');
+      if (sp.isEmpty && g.isEmpty && ch.isEmpty) return '';
+      return ['PON 3.1용', sp, ch.isNotEmpty ? '$ch${g.isNotEmpty ? '($g)' : ''}' : ''].where((x) => x.isNotEmpty).join(' ');
+    }
+    return '';
+  }
+
+  /// 4G RRU SFP (장비 칸) 의 PON 한 줄 — 키: <key>.p.sp / .p.pg / .p.ch
+  String ponMultiVal(String key, String pon) {
+    final ch = v('$key.p.ch');
+    if (pon == '2.0') return ch.isNotEmpty ? 'PON 2.0용 10G $ch' : '';
+    if (pon == '3.1') {
+      final sp = v('$key.p.sp'), g = v('$key.p.pg');
+      if (sp.isEmpty && g.isEmpty && ch.isEmpty) return '';
+      return ['PON 3.1용', sp, ch.isNotEmpty ? '$ch${g.isNotEmpty ? '($g)' : ''}' : ''].where((x) => x.isNotEmpty).join(' ');
+    }
+    return '';
+  }
+
+  bool ponMultiDone(String key, String pon) {
+    final ch = v('$key.p.ch');
+    if (pon == '2.0') return ch.isNotEmpty;
+    if (pon == '3.1') return v('$key.p.sp').isNotEmpty && v('$key.p.pg').isNotEmpty && ch.isNotEmpty;
+    return false;
+  }
+
   String pickFmt(String key) {
     final main = v(key) == '기타' ? v('$key.etc') : v(key);
     return [main, v('$key.set')].where((x) => x.isNotEmpty).join(' ');
   }
+
+  // ----- LTE용 / 5G용 (방수관 · 알람케이블) -----
+  //  기본: 4G 장비는 LTE용, 5G 장비는 5G용 (바꿀 수 있음)
+  static const lteG = {'L': 'LTE용', 'G': '5G용'};
+  String get defLG => tpl.tech == '4G' ? 'L' : 'G';
+
+  /// 방수관 종류 (여러 개 가능): 'L','G' — 아무것도 안 고르면 '-' 로 저장
+  List<String> pipeTypes(String key) {
+    final t = v('$key.t');
+    if (t.isEmpty) return [defLG];
+    return ['L', 'G'].where(t.split(',').contains).toList();
+  }
+
+  /// 5G AAU·PRU 방수관: 장비마다 1개 → 종류만 고르고 수량은 개통 장비 수
+  bool get pipeOne => tpl.tech == '5G';
+
+  /// 종류별 수량 (예전 임시저장 '2EA' 는 기본 종류의 수량으로)
+  String pipeQty(String key, String t) {
+    if (pipeOne) return '${units().length}EA';
+    final q = v('$key.$t');
+    if (q.isNotEmpty) return q;
+    final old = v(key);
+    if (t == defLG && old.isNotEmpty && old != '미사용') return old;
+    // RRU: 장비 1식당 1개가 기본 (2EA·3EA 로 바꿀 수 있음)
+    return '1EA';
+  }
+
+  bool pipeNone(String key) => v('$key.nu').isNotEmpty || v(key) == '미사용';
+
+  /// 방수관 : LTE용 1EA, 5G용 2EA / 미사용
+  String pipeFmt(String key) {
+    if (pipeNone(key)) return '미사용';
+    return [for (final t in pipeTypes(key)) if (pipeQty(key, t).isNotEmpty) '${lteG[t]} ${pipeQty(key, t)}'].join(', ');
+  }
+
+  bool pipeDone(String key) {
+    if (pipeNone(key)) return true;
+    final ts = pipeTypes(key);
+    return ts.isNotEmpty && ts.every((t) => pipeQty(key, t).isNotEmpty);
+  }
+
+  /// 알람케이블 종류 (장비마다 하나): 'L' / 'G'
+  String alarmT(String k) => v(k).isNotEmpty ? v(k) : defLG;
+
+  /// 알람케이블 '기타'에서 바로 고르는 자주 쓰는 것
+  static const alarmEtcOpts = ['신형800 전용'];
 
   String alarm1Fmt(String key) {
     if (v('$key.ex').isNotEmpty) return '기존활용';
     if (v('$key.nu').isNotEmpty) return '미사용';
     if (v('$key.o').isNotEmpty) return v('$key.etc');
     final l = v('$key.len');
-    return l.isNotEmpty ? '${l}M×${v('$key.q').isEmpty ? '1' : v('$key.q')}EA' : '';
+    // 알람케이블은 장비당 1개 → 수량 고정 ×1EA (안 쓰면 미사용)
+    return l.isNotEmpty ? '${lteG[alarmT('$key.t')]} ${l}M×1EA' : '';
   }
 
   String autoSpec() {
@@ -502,10 +625,49 @@ class GaetongModel {
     return n == first ? '' : v('$key.$first.sp');
   }
 
+  // ----- GIRO CC -----
+  //  신규광공유모듈 'CC'  → SFP 는 CC SFP 만 (1270/1330, 1330/1270 여러 개) · 밴드: 광사업자 : SKT (CC), 자재내역에 CC SFP
+  //  MUX 등 + [CC추가]   → SFP 아래 'CC SFP : 1270/1330 ×1EA' (처음엔 1270/1330 자동)
+  static const ccSfps = ['1270/1330', '1330/1270'];
+  bool ccMod() => single && modBase() == 'CC';
+  bool ccAdd(String key) => single && !ccMod() && v('$key.cca').isNotEmpty;
+  List<String> ccSfpSel(String key) {
+    final s = v('$key.ccs').split(',');
+    return ccSfps.where(s.contains).toList();
+  }
+
+  String ccSfpFmt(String key) => ccSfpSel(key).map((x) => '$x ×1EA').join(' , ');
+
+  /// 자재내역(중심국)에 들어갈 CC SFP 줄 (광공유모듈 CC 일 때만)
+  List<String> ccMatLines() {
+    if (!ccMod()) return [];
+    final k = items.where((x) => x.it.type == 'sfpU').map((x) => x.key).firstOrNull;
+    if (k == null) return [];
+    final f = ccSfpFmt(k);
+    return f.isEmpty ? [] : ['CC SFP : $f'];
+  }
+
   /// SFP 입력 완료: 10G/25G 와 번호 둘 다 있어야
-  bool sfpDone(String key, int n) => sfpSp(key, n).isNotEmpty && v('$key.$n.no').isNotEmpty;
+  ///   PON 2.0 은 번호만 / PON 3.1 은 10G·25G + B=C,D·E=A,B + 번호
+  ///   GIRO: 광공유모듈 CC 면 CC SFP 하나 이상 / CC추가면 CC SFP 도 골라야
+  bool sfpDone(String key, int n) {
+    if (single) {
+      if (ccMod()) return ccSfpSel(key).isNotEmpty;
+      if (ccAdd(key) && ccSfpSel(key).isEmpty) return false;
+    }
+    final pon = ponType();
+    if (pon != null && !(n > 1 && v('$key.$n.cc').isNotEmpty)) {
+      final ch = v('$key.$n.ch');
+      if (pon == '2.0') return ch.isNotEmpty;
+      if (pon == '3.1') return sfpSp(key, n).isNotEmpty && v('$key.$n.pg').isNotEmpty && ch.isNotEmpty;
+      return false;
+    }
+    return sfpSp(key, n).isNotEmpty && v('$key.$n.no').isNotEmpty;
+  }
 
   String sfpVal(String key, int n) {
+    final pon = ponType();
+    if (pon != null && !(n > 1 && v('$key.$n.cc').isNotEmpty)) return sfpPonVal(key, n, pon);
     final sp = sfpSp(key, n), no = v('$key.$n.no');
     final cc = n > 1 && v('$key.$n.cc').isNotEmpty;
     if (sp.isEmpty && no.isEmpty && !cc) return '';
@@ -515,7 +677,7 @@ class GaetongModel {
   String alarmVal(String key, int n) {
     if (v('$key.$n.fac').isNotEmpty) return '시설팀 포설';
     final l = v('$key.$n.len');
-    return l.isNotEmpty ? '${l}M×1EA' : '';
+    return l.isNotEmpty ? '${lteG[alarmT('$key.$n.t')]} ${l}M×1EA' : '';
   }
 
   /// 알람케이블을 쓰는 장비 번호 (개통 장비 중에서 고름)
@@ -536,9 +698,10 @@ class GaetongModel {
       }
       final l = v('$key.$n.len');
       if (l.isEmpty) continue;
-      tally[l] = (tally[l] ?? 0) + 1;
+      final k = '${lteG[alarmT('$key.$n.t')]} ${l}M';
+      tally[k] = (tally[k] ?? 0) + 1;
     }
-    return [...tally.entries.map((e) => '${e.key}M×${e.value}EA'), if (fac) '시설팀 포설'].join(', ');
+    return [...tally.entries.map((e) => '${e.key}×${e.value}EA'), if (fac) '시설팀 포설'].join(', ');
   }
 
   String cableVal(String key, int n) {
@@ -810,7 +973,11 @@ class GaetongModel {
 
   List<String> matSel(String key) => val('$key.sel').split(',').where((x) => x.isNotEmpty).toList();
 
+  /// 사용처 [기존활용]: 이 칸 자재를 전부 기존 것 사용 → 입력 완료, 밴드에는 안 올라감
+  bool matAllEx(String key) => v('$key.allEx').isNotEmpty;
+
   List<MatEntry> matEntries(GItem it, String key) {
+    if (matAllEx(key)) return [];
     final order = matUsages(it).map((x) => x.id).toList();
     int rank(String id) => id.startsWith('etc') ? 100 + (int.tryParse(id.substring(3)) ?? 0) : order.indexOf(id);
     final ids = matSel(key).where((id) => id.startsWith('etc') || order.contains(id)).toList()
@@ -858,8 +1025,9 @@ class GaetongModel {
   }
 
   /// 기타 자재 중 길이·실거리·타입이 필요 없는 정해진 자재 (4G RRU 리모트)
-  List<String> etcKinds(GItem it) => (it.remote && tpl.eq == 'RRU') ? const ['2.6G용 OJC', '800전용OJP'] : const [];
-  String etcKind(MatEntry en) => en.uid == 'etc' ? v('${en.p}kind') : '';
+  List<String> etcKinds(GItem it) => (it.remote && tpl.eq == 'RRU') ? const ['2.6G용 OJC', '800전용OJC'] : const [];
+  /// (예전 임시저장의 오타 '800전용OJP' 도 OJC 로)
+  String etcKind(MatEntry en) => en.uid == 'etc' ? v('${en.p}kind').replaceAll('OJP', 'OJC') : '';
 
   String matLine(GItem it, MatEntry en) {
     final p = en.p;
@@ -895,6 +1063,7 @@ class GaetongModel {
   }
 
   bool matDone(GItem it, String key) {
+    if (matAllEx(key)) return true;
     final e = matEntries(it, key);
     return e.isNotEmpty && e.every((x) => matEntryDone(it, x));
   }
@@ -974,6 +1143,7 @@ class GaetongModel {
 
   bool sunDone(GItem sunIt, String key) {
     final src = sunSource(sunIt);
+    if (src != null && matAllEx(src.key)) return true; // 자재 전부 기존활용 → 선번도 없음
     return src != null &&
         src.entries.isNotEmpty &&
         src.entries.every((en) => sunSlots(src.it, en, key).every((s) => sunSlotDone(sunIt, s.$2)));
@@ -1022,6 +1192,8 @@ class GaetongModel {
   // ----- SFP 여러 개 (4G) -----
   List<String> sfpMultiSel(String key) => val('$key.sel').split(',').where((x) => x.isNotEmpty).toList();
   String sfpMultiFmt(GItem it, String key) {
+    final pon = it.pon ? ponType() : null;
+    if (pon != null) return ponMultiVal(key, pon);
     final sel = sfpMultiSel(key);
     final ids = [for (var i = 0; i < it.opts.length; i++) '$i', 'e'];
     return ids.where(sel.contains).map((id) {
@@ -1207,6 +1379,11 @@ class GaetongModel {
     List<String> kv(String label, String x) => x.trim().isEmpty ? [] : ['$label : $x'];
     // 제목 줄 + 내용 줄 (내용이 없으면 제목도 뺌)
     List<String> head(String label, List<String> body) => body.isEmpty ? [] : ['$label :', ...body];
+    if (ccMod()) {
+      // GIRO 광공유모듈 CC: '광사업자 : SKT (CC)', 신규광공유모듈 줄은 뺌
+      if (it.label == '광사업자') return kv(it.label, v(key).isEmpty ? 'CC' : '${v(key)} (CC)');
+      if (it.id == 'newMod') return [];
+    }
     switch (it.type) {
       case 'photo':
       case 'units':
@@ -1221,6 +1398,8 @@ class GaetongModel {
         return kv(it.label, bldgFmt(key));
       case 'qtyNu':
         return kv(it.label, qtyNuFmt(key));
+      case 'pipe':
+        return kv(it.label, pipeFmt(key));
       case 'sunbun': {
         // 자재내역(리모트) 다음 한 줄 띄우고 선번
         final l = <String>[];
@@ -1247,6 +1426,7 @@ class GaetongModel {
           for (final f in froms) {
             b.addAll(linesFrom(f));
           }
+          if (j == 0) b.addAll(ccMatLines());
           final x = val('$key.$j').trimRight();
           if (x.trim().isNotEmpty) b.add(x);
           if (b.isNotEmpty) parts.add([it.subs[j], ...b]);
@@ -1273,6 +1453,11 @@ class GaetongModel {
       case 'chips':
         return kv(it.label, v(key));
       case 'sfpU':
+        if (single) {
+          if (ccMod()) return []; // CC SFP 는 자재내역에
+          final s = sfpVal(key, 1);
+          return [...kv('SFP $u', s.isEmpty ? '' : '$s ×1SET'), if (ccAdd(key)) ...kv('CC SFP', ccSfpFmt(key))];
+        }
         return [for (final n in us) ...kv('SFP ${u}_$n', sfpVal(key, n))];
       case 'alarmU':
         if (alarmNone(key)) return kv('알람케이블', '미사용');
@@ -1294,8 +1479,14 @@ class GaetongModel {
     }
   }
 
+  /// 센싱 측정 장비: 기본 ACTA측정, NIA측정으로 바꿀 수 있음 (DU 는 센싱 없음)
+  ///   NIA측정 = 호시험자료를 만들어야 하는 국소 → AI비서가 밴드 글의 '측정 : NIA측정' 줄로 찾음
+  bool get hasSensing => tpl.tech != 'DU';
+  bool get isNia => v(r'$measure') == 'NIA';
+  String get measureFmt => isNia ? 'NIA측정' : 'ACTA측정';
+
   String buildBody() {
-    final l = <String>['[개통] ${tpl.name}', '국소명 : ${names.join('\n')}'];
+    final l = <String>['[개통] ${tpl.name}', '국소명 : ${names.join('\n')}', if (hasSensing) '측정 : $measureFmt'];
     // 화면 순서와 밴드 본문 순서가 다른 항목: before(그 항목 앞) / after(그 항목 뒤)
     void emit(ItemKey x) {
       if (x.it.id != null) {
@@ -1314,8 +1505,12 @@ class GaetongModel {
     for (final x in items) {
       if (x.it.after == null && x.it.before == null) emit(x);
     }
-    return l.join('\n');
+    return fmtX(l.join('\n'));
   }
+
+  /// 수량 표시 통일: 이름과 수량 사이 한 칸 + 곱하기 '×'  (케이블정리대×2EA, 1번*1SET → 케이블정리대 ×2EA, 1번 ×1SET)
+  ///   + OJP 는 없는 자재 (오타) → 직접 쓴 글에 있어도 OJC 로
+  static String fmtX(String s) => s.replaceAll('OJP', 'OJC').replaceAllMapped(RegExp(r'[ \t]*[×*][ \t]*(?=\d)'), (_) => ' ×');
 
   // ------------------------------------------------------------
   // 입력 완료 (칸이 회색이 되는 기준)
@@ -1337,12 +1532,17 @@ class GaetongModel {
         return v('$key.all').isNotEmpty && v('$key.at').isNotEmpty;
       case 'qtyNu':
         return qtyNuFmt(key).isNotEmpty;
+      case 'pipe':
+        return pipeDone(key);
       case 'duMats': {
         final e = duEntries(key);
         return e.isNotEmpty && e.every(duEntryDone);
       }
-      case 'sfpMulti':
+      case 'sfpMulti': {
+        final pon = it.pon ? ponType() : null;
+        if (pon != null) return ponMultiDone(key, pon);
         return sfpMultiFmt(it, key).isNotEmpty;
+      }
       case 'att':
         return attLines(key).isNotEmpty;
       case 'tray':

@@ -7,6 +7,7 @@ import 'user_management_screen.dart';
 import 'suggestion_list_screen.dart';
 import 'all_memos_screen.dart';
 import 'system_config_screen.dart';
+import 'notice_admin_screen.dart';
 
 class AdminScreen extends StatefulWidget {
   const AdminScreen({super.key});
@@ -62,8 +63,6 @@ class _AdminScreenState extends State<AdminScreen> {
       appBar: AppBar(
         // ★ 제목을 변경했습니다. 앱에서 이 제목이 보여야 정상입니다!
         title: const Text("관리자 메뉴"),
-        backgroundColor: Colors.grey[800],
-        foregroundColor: Colors.white,
       ),
       body: Padding(
         padding: const EdgeInsets.all(20),
@@ -78,7 +77,9 @@ class _AdminScreenState extends State<AdminScreen> {
                 const SuggestionListScreen()),
             _menuCard(
                 context, Icons.note, "메모 관리", "현장 메모", const AllMemosScreen()),
-            _menuCard(context, Icons.update, "데이터 갱신", "공지 설정",
+            _menuCard(context, Icons.campaign, "공지사항", "접속 시 공지 (여러 개)",
+                const NoticeAdminScreen()),
+            _menuCard(context, Icons.update, "데이터 갱신", "주소록·버전",
                 const SystemConfigScreen()),
           ],
         ),

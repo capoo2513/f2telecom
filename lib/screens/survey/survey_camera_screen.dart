@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'survey_photo_service.dart';
+import 'photo_viewer_page.dart';
 
 /// 앱 안 연속 촬영 카메라
 /// 셔터를 누를 때마다 1장씩 저장되고, [완료]를 누르면 찍은 사진 목록을 돌려줍니다.
@@ -35,10 +36,14 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
   bool _initializing = false;
   bool _busy = false;
   bool _flash = false; // 촬영 순간 화면 깜빡임
+  // 플래시: 끄기 ↔ 켜기 (찍을 때 터짐). 앱을 켜 둔 동안 마지막 선택을 기억
+  static FlashMode _savedFlash = FlashMode.off;
+  FlashMode _flashMode = _savedFlash;
   bool _feedbackWarned = false;
   String? _error;
   static const _feedbackChannel = MethodChannel('f2telecom/camera');
   final List<String> _taken = [];
+  int _shotCount = 0; // 파일 번호용 (사진을 빼도 번호가 겹치지 않게 계속 올라감)
   String _lastName = '';
   double _zoom = 1; // 확대 배율 (0.6X / 1X / 2X / 3X)
   double _maxZoom = 1;
@@ -48,16 +53,32 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
   bool _wideByLens = false; // true: 광각을 다른 렌즈로 바꿔서 쓰는 중
   Offset? _focusAt; // 눌러서 초점 맞춘 자리 (화면에 잠깐 네모 표시)
 
+  // 가로 촬영 (2026-12-01): 삼성 카메라처럼 화면 배치는 세로로 고정하고,
+  //  휴대폰을 실제로 돌린 각도(센서, 0/90/180/270)에 맞춰 글자·버튼만 돌림 + 사진은 가로로 저장
+  int _devDeg = 0;
+  double get _turns => switch (_devDeg) { 90 => -0.25, 270 => 0.25, 180 => 0.5, _ => 0.0 };
+  Widget _rot(Widget w) => AnimatedRotation(turns: _turns, duration: const Duration(milliseconds: 200), child: w);
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    SystemChrome.setPreferredOrientations([DeviceOrientation.portraitUp]);
+    _feedbackChannel.setMethodCallHandler((call) async {
+      if (call.method == 'orientation' && mounted) setState(() => _devDeg = (call.arguments as int?) ?? 0);
+    });
+    _feedbackChannel.invokeMethod<int>('orientationStart').then((d) {
+      if (mounted && d != null) setState(() => _devDeg = d);
+    }).catchError((_) {});
     _init();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _feedbackChannel.invokeMethod('orientationStop').catchError((_) {});
+    _feedbackChannel.setMethodCallHandler(null);
+    SystemChrome.setPreferredOrientations([]); // 다른 화면은 예전처럼 휴대폰 방향 따라감
     _ctrl?.dispose();
     super.dispose();
   }
@@ -93,6 +114,13 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
       try {
         await c.setFocusMode(FocusMode.auto);
         await c.setExposureMode(ExposureMode.auto);
+      } catch (_) {}
+      // 플래시 (렌즈를 바꿔도 같은 설정 유지)
+      //  켜기 = 계속 켜진 불빛(torch). 찍는 순간에만 터지는 방식(always)은 일부 폰에서
+      //  사진이 먼저 찍히고 플래시가 나중에 터져서 (2026-11-06) 계속 켜 두는 방식으로 바꿈
+      if (_flashMode == FlashMode.always || _flashMode == FlashMode.auto) _flashMode = FlashMode.torch;
+      try {
+        await c.setFlashMode(_flashMode);
       } catch (_) {}
       setState(() {
         _ctrl = c;
@@ -139,17 +167,23 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
     Future.delayed(const Duration(milliseconds: 120), () {
       if (mounted) setState(() => _flash = false);
     });
+    final deg = _devDeg; // 누른 순간의 휴대폰 방향
     try {
       final shot = await c.takePicture();
+      // 가로로 들고 찍었으면 사진도 가로로 보이게 (이미 가로면 그대로)
+      try {
+        await _feedbackChannel.invokeMethod('fixRotation', {'path': shot.path, 'deg': deg});
+      } catch (_) {}
       final res = await SurveyPhotoService.saveCaptured(
         srcPath: shot.path,
         station: widget.station,
         baseName: widget.baseName,
-        number: widget.startNumber + _taken.length,
+        number: widget.startNumber + _shotCount,
         folder: widget.rootFolder,
         stamp: widget.stamp,
       );
       _taken.add(res.path);
+      _shotCount++;
       _lastName = res.path.split('/').last;
       if (res.galleryError != null && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -186,6 +220,26 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
   }
 
   void _done() => Navigator.pop(context, _taken);
+
+  // 왼쪽 아래 작은 사진: 이번에 찍은 사진을 크게 (마지막 사진부터) · 좌우로 넘기기 · 빼기
+  Future<void> _openTaken() async {
+    if (_taken.isEmpty) return;
+    await PhotoViewerPage.open(
+      context,
+      photos: _taken,
+      start: _taken.length - 1,
+      title: '이번 촬영',
+      removeMessage: '이번에 찍은 사진 목록에서 빠지고, 입력 화면에도 안 들어가요.\n(휴대폰 갤러리에 저장된 사진은 그대로예요)',
+      onRemove: (i) {
+        final p = _taken[i];
+        setState(() => _taken.removeAt(i));
+        try {
+          File(p).deleteSync(); // 앱 폴더 사본만 지움
+        } catch (_) {}
+      },
+    );
+    if (mounted) setState(() {});
+  }
 
   /// 화면을 눌러 그 자리에 초점·밝기 맞추기
   Future<void> _tapFocus(TapUpDetails d, BoxConstraints box) async {
@@ -273,6 +327,47 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
     return '${z.toInt()}X';
   }
 
+  /// 플래시 버튼 누를 때마다: 끄기 ↔ 켜기
+  Future<void> _nextFlash() async {
+    final c = _ctrl;
+    if (c == null || !c.value.isInitialized) return;
+    // 켜기 = 계속 켜진 불빛 (화면에서 밝기를 보면서 찍고, 찍는 순간에도 확실히 밝음)
+    final next = _flashMode == FlashMode.off ? FlashMode.torch : FlashMode.off;
+    try {
+      await c.setFlashMode(next);
+      _savedFlash = next;
+      if (mounted) setState(() => _flashMode = next);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('이 렌즈는 플래시를 쓸 수 없어요 ($e)')));
+      }
+    }
+  }
+
+  Widget _flashButton() {
+    final on = _flashMode != FlashMode.off;
+    final icon = on ? Icons.flash_on : Icons.flash_off;
+    final text = on ? '켜기' : '끄기';
+    return Semantics(
+      button: true,
+      label: '플래시 $text',
+      child: GestureDetector(
+        onTap: _nextFlash,
+        child: Container(
+          width: 56,
+          height: 54,
+          decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(16)),
+          child: _rot(Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+            Icon(icon, color: on ? Colors.amber : Colors.white, size: 24),
+            Text(text, style: TextStyle(color: on ? Colors.amber : Colors.white, fontSize: 11)),
+          ])),
+        ),
+      ),
+    );
+  }
+
   Widget _zoomBar() {
     final levels = <double>[if (_hasWide) _wideMark, 1.0, 2.0, 3.0];
     return Container(
@@ -294,11 +389,11 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
                     shape: BoxShape.circle,
                     color: _zoom == z ? Colors.amber : Colors.white24,
                   ),
-                  child: Text(_zoomText(z),
+                  child: _rot(Text(_zoomText(z),
                       style: TextStyle(
                           color: _zoom == z ? Colors.black : Colors.white,
                           fontSize: z < 1 ? 13 : 15,
-                          fontWeight: FontWeight.bold)),
+                          fontWeight: FontWeight.bold))),
                 ),
               ),
             ),
@@ -391,11 +486,15 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
                             ),
                 ),
               ),
-              // 확대 버튼 (1X · 2X · 3X) — 촬영 버튼 바로 위
+              // 플래시 + 확대 버튼 (1X · 2X · 3X) — 촬영 버튼 바로 위
               if (c != null && c.value.isInitialized)
                 Padding(
                   padding: const EdgeInsets.only(top: 8),
-                  child: _zoomBar(),
+                  child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                    _flashButton(),
+                    const SizedBox(width: 8),
+                    Flexible(child: _zoomBar()),
+                  ]),
                 ),
               if (_lastName.isNotEmpty)
                 Padding(
@@ -412,10 +511,13 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
                     SizedBox(
                       width: 90,
                       child: _taken.isEmpty
-                          ? const Text('0장 촬영',
+                          ? _rot(const Text('0장 촬영',
                               textAlign: TextAlign.center,
-                              style: TextStyle(color: Colors.white, fontSize: 15))
-                          : Column(
+                              style: TextStyle(color: Colors.white, fontSize: 15)))
+                          : _rot(GestureDetector(
+                              // 누르면 이번에 찍은 사진 크게 보기 (좌우로 넘기기 · 빼기)
+                              onTap: _openTaken,
+                              child: Column(
                               mainAxisSize: MainAxisSize.min,
                               children: [
                                 ClipRRect(
@@ -427,7 +529,7 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
                                 Text('${_taken.length}장 촬영',
                                     style: const TextStyle(color: Colors.white, fontSize: 14)),
                               ],
-                            ),
+                            ))),
                     ),
                     Semantics(
                       button: true,
@@ -449,11 +551,11 @@ class _SurveyCameraScreenState extends State<SurveyCameraScreen>
                       width: 90,
                       child: TextButton(
                         onPressed: _done,
-                        child: const Text('완료',
+                        child: _rot(const Text('완료',
                             style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 17,
-                                fontWeight: FontWeight.bold)),
+                                fontWeight: FontWeight.bold))),
                       ),
                     ),
                   ],

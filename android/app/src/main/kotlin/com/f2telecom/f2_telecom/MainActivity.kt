@@ -60,6 +60,9 @@ class MainActivity : FlutterFragmentActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
 
+        // [다이어리 위젯] 앱에서 일정이 바뀌면 위젯을 다시 그리게 함
+        DiaryWidgetProvider.registerChannel(flutterEngine, this)
+
         // [실사] 촬영 사진을 휴대폰 갤러리의 DCIM/F2실사(F2개통)/<국소명>/ 에 지정한 파일명으로 저장
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, galleryChannel)
             .setMethodCallHandler { call, result ->
@@ -108,6 +111,23 @@ class MainActivity : FlutterFragmentActivity() {
                     } catch (e: Exception) {
                         result.success(false)
                     }
+                } else if (call.method == "canManageMedia") {
+                    // 매번 묻지 않게 설정('미디어 관리 앱')이 되어 있는지: {supported: 12 이상인지, granted: 허용됐는지}
+                    val sup = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    val ok = sup && MediaStore.canManageMedia(this)
+                    result.success(mapOf("supported" to sup, "granted" to ok))
+                } else if (call.method == "openManageMedia") {
+                    // 휴대폰 설정의 '미디어 관리 앱 → F2텔레콤' 화면 열기
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            startActivity(Intent(Settings.ACTION_REQUEST_MANAGE_MEDIA, Uri.parse("package:$packageName")))
+                            result.success(true)
+                        } else {
+                            result.success(false)
+                        }
+                    } catch (e: Exception) {
+                        result.success(false)
+                    }
                 } else if (call.method == "moveImages") {
                     // ids: 사진 id(MediaStore) / album: F2개통/<국소명> / names: 바꿀 파일 이름
                     // 반환: {status: ok|denied|unsupported|error..., moved: 옮긴 장수}
@@ -119,16 +139,19 @@ class MainActivity : FlutterFragmentActivity() {
                     } else {
                         try {
                             val uris = ids.map { ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, it.toLong()) }
+                            // 다른 앱(카메라)이 찍은 사진은 수정 허락(createWriteRequest)을 받아야 옮길 수 있음
+                            //  '미디어 관리 앱'(매번 묻지 않게)을 허용해 두었으면 안드로이드가 확인창 없이 바로 허락해 줌
+                            //  단 안드로이드는 '사진 위치 정보 접근'(ACCESS_MEDIA_LOCATION)까지 있어야 확인창을 건너뜀
+                            //  → 없으면 먼저 받고(창 없이 같이 허용됨) 진행 (2026-11-06 수정)
                             moveResult?.success(mapOf("status" to "replaced", "moved" to 0))
                             moveResult = result
                             moveUris = uris
                             moveAlbum = album
                             moveNames = names
-                            // 다른 앱(카메라)이 만든 사진이라 안드로이드가 '수정 허용' 확인창을 한 번 띄움 (여러 장 한꺼번에)
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val req = MediaStore.createWriteRequest(contentResolver, uris)
-                                @Suppress("DEPRECATION")
-                                startIntentSenderForResult(req.intentSender, moveCode, null, 0, 0, 0)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !granted(permLocation)) {
+                                ActivityCompat.requestPermissions(this, arrayOf(permLocation), locCode)
+                            } else {
+                                startWriteRequest()
                             }
                         } catch (e: Exception) {
                             moveResult = null
@@ -180,14 +203,89 @@ class MainActivity : FlutterFragmentActivity() {
 
         // [실사] 촬영 시 찰칵 소리 + 진동 (소리 파일 미리 준비)
         try { quietPool.hashCode() } catch (e: Throwable) { }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, cameraChannel)
-            .setMethodCallHandler { call, result ->
+        val camCh = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, cameraChannel)
+        camMethod = camCh
+        camCh.setMethodCallHandler { call, result ->
                 if (call.method == "shutter") {
                     result.success(playShutterFeedback()) // "ok" 또는 실패 이유
+                } else if (call.method == "orientationStart") {
+                    // 카메라 화면은 세로로 고정 → 휴대폰을 실제로 몇 도 돌렸는지는 센서로 알려줌 (0/90/180/270)
+                    startOrientation()
+                    result.success(lastOri)
+                } else if (call.method == "orientationStop") {
+                    oriListener?.disable()
+                    oriListener = null
+                    result.success(null)
+                } else if (call.method == "fixRotation") {
+                    // 가로로 들고 찍은 사진이 세로로 저장됐으면 사진 회전 정보(EXIF)를 고쳐 가로로 보이게
+                    val path = call.argument<String>("path") ?: ""
+                    val deg = call.argument<Int>("deg") ?: 0
+                    result.success(fixRotation(path, deg))
                 } else {
                     result.notImplemented()
                 }
             }
+    }
+
+    // ---------------- [카메라] 가로 촬영 (2026-12-01) ----------------
+    // 삼성 카메라처럼 화면 배치는 세로 그대로, 휴대폰 방향만 센서로 읽어 글자·버튼을 돌리고 사진 방향을 맞춤
+    //  90 = 왼쪽 옆면이 위 (시계 방향으로 돌림), 270 = 오른쪽 옆면이 위, 180 = 거꾸로
+    private var camMethod: MethodChannel? = null
+    private var oriListener: android.view.OrientationEventListener? = null
+    private var lastOri = 0
+
+    private fun startOrientation() {
+        if (oriListener != null) return
+        val l = object : android.view.OrientationEventListener(this) {
+            override fun onOrientationChanged(o: Int) {
+                if (o == ORIENTATION_UNKNOWN) return
+                // 경계에서 왔다 갔다 하지 않게: 지금 방향에서 60도 넘게 벗어날 때만 바꿈
+                var d = Math.abs(o - lastOri) % 360
+                if (d > 180) d = 360 - d
+                if (d < 60) return
+                val b = ((o + 45) / 90 * 90) % 360
+                if (b != lastOri) {
+                    lastOri = b
+                    camMethod?.invokeMethod("orientation", b)
+                }
+            }
+        }
+        if (l.canDetectOrientation()) l.enable()
+        oriListener = l
+    }
+
+    private fun fixRotation(path: String, deg: Int): String {
+        val add = ((deg % 360) + 360) % 360
+        if (path.isEmpty() || add == 0) return "skip"
+        return try {
+            val exif = ExifInterface(path)
+            val tag = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
+            val cur = when (tag) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(path, o)
+            var w = o.outWidth
+            var h = o.outHeight
+            if (cur == 90 || cur == 270) { val t = w; w = h; h = t }
+            // 가로로 들고 찍었는데 이미 가로로 저장돼 있으면 그대로 (두 번 돌리지 않게)
+            if ((add == 90 || add == 270) && w >= h) return "already"
+            val nd = (cur + add) % 360
+            val nt = when (nd) {
+                90 -> ExifInterface.ORIENTATION_ROTATE_90
+                180 -> ExifInterface.ORIENTATION_ROTATE_180
+                270 -> ExifInterface.ORIENTATION_ROTATE_270
+                else -> ExifInterface.ORIENTATION_NORMAL
+            }
+            exif.setAttribute(ExifInterface.TAG_ORIENTATION, nt.toString())
+            exif.saveAttributes()
+            "ok"
+        } catch (e: Exception) {
+            "error: ${e.message}"
+        }
     }
 
     // 찰칵 소리: 휴대폰 기본 셔터 소리 파일을 작게(볼륨 25%) 재생 — 진동이 있어서 소리는 작게
@@ -348,9 +446,58 @@ class MainActivity : FlutterFragmentActivity() {
         return intent
     }
 
+    /// 사진을 DCIM/<album>/ 으로 옮기고 이름 바꾸기 (같은 이름이 있으면 폴더만). 결과 {status: ok, moved}
+    // 사진 수정 허락 받기 (미디어 관리 앱 허용 + 위치 정보 접근 있으면 창 없이 바로 RESULT_OK)
+    private fun startWriteRequest() {
+        val r = moveResult ?: return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val req = MediaStore.createWriteRequest(contentResolver, moveUris)
+                @Suppress("DEPRECATION")
+                startIntentSenderForResult(req.intentSender, moveCode, null, 0, 0, 0)
+            } else {
+                moveResult = null
+                r.success(mapOf("status" to "unsupported", "moved" to 0))
+            }
+        } catch (e: Exception) {
+            moveResult = null
+            r.success(mapOf("status" to "error: ${e.message}", "moved" to 0))
+        }
+    }
+
+    private fun doMove(uris: List<Uri>, album: String, names: List<String>, r: MethodChannel.Result) {
+        Thread {
+            var moved = 0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                // album: 'F2개통/<국소명>' 처럼 DCIM 안 폴더, 또는 되돌릴 때는 원래 자리 전체 ('DCIM/Camera/', 'Pictures/…/')
+                val full = album.startsWith(Environment.DIRECTORY_DCIM + "/") || album.startsWith(Environment.DIRECTORY_PICTURES + "/")
+                val path = if (full) album.trimEnd('/') + "/" else Environment.DIRECTORY_DCIM + "/" + album + "/"
+                uris.forEachIndexed { i, u ->
+                    val name = names.getOrNull(i) ?: ""
+                    try {
+                        val v = ContentValues().apply {
+                            put(MediaStore.Images.Media.RELATIVE_PATH, path)
+                            if (name.isNotEmpty()) put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                        }
+                        if (contentResolver.update(u, v, null, null) > 0) moved++
+                    } catch (e: Exception) {
+                        try {
+                            val v = ContentValues().apply { put(MediaStore.Images.Media.RELATIVE_PATH, path) }
+                            if (contentResolver.update(u, v, null, null) > 0) moved++
+                        } catch (e2: Exception) {
+                        }
+                    }
+                }
+            }
+            runOnUiThread { r.success(mapOf("status" to "ok", "moved" to moved)) }
+        }.start()
+    }
+
     private val permImages = "android.permission.READ_MEDIA_IMAGES"
     private val permSelected = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
     private val permReadOld = "android.permission.READ_EXTERNAL_STORAGE"
+    private val permLocation = "android.permission.ACCESS_MEDIA_LOCATION"
+    private val locCode = 7304
 
     private fun mediaPerms(): Array<String> = when {
         Build.VERSION.SDK_INT >= 34 -> arrayOf(permImages, permSelected)
@@ -380,6 +527,8 @@ class MainActivity : FlutterFragmentActivity() {
             permResult?.success(mediaPermInfo())
             permResult = null
         }
+        // 위치 정보 접근을 받은 뒤(허용·거부 상관없이) 사진 수정 허락 받기 진행
+        if (requestCode == locCode) startWriteRequest()
     }
 
     @Deprecated("FlutterFragmentActivity 결과 전달용")
@@ -391,31 +540,7 @@ class MainActivity : FlutterFragmentActivity() {
                 r.success(mapOf("status" to "denied", "moved" to 0))
                 return
             }
-            val uris = moveUris
-            val album = moveAlbum
-            val names = moveNames
-            Thread {
-                var moved = 0
-                uris.forEachIndexed { i, u ->
-                    val path = Environment.DIRECTORY_DCIM + "/" + album + "/"
-                    val name = names.getOrNull(i) ?: ""
-                    try {
-                        val v = ContentValues().apply {
-                            put(MediaStore.Images.Media.RELATIVE_PATH, path)
-                            if (name.isNotEmpty()) put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                        }
-                        if (contentResolver.update(u, v, null, null) > 0) moved++
-                    } catch (e: Exception) {
-                        // 같은 이름이 있으면 이름은 그대로 두고 폴더만 옮김
-                        try {
-                            val v = ContentValues().apply { put(MediaStore.Images.Media.RELATIVE_PATH, path) }
-                            if (contentResolver.update(u, v, null, null) > 0) moved++
-                        } catch (e2: Exception) {
-                        }
-                    }
-                }
-                runOnUiThread { r.success(mapOf("status" to "ok", "moved" to moved)) }
-            }.start()
+            doMove(moveUris, moveAlbum, moveNames, r)
             return
         }
         if (requestCode != pickShotsCode) {

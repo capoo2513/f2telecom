@@ -1,0 +1,32 @@
+// Firestore 보안 규칙 (다이어리 추가 + phone_index 좁히기)  2026-11-16
+// 적용: Firebase 콘솔(f2-telecom-online) > Firestore Database > 규칙 > 아래 내용으로 바꾸고 [게시]
+// ※ 바꾸기 전에 지금 규칙을 복사해서 보관해 두세요 (문제가 생기면 되돌리기용)
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 전화번호 → 이메일: 번호를 아는 1건 조회만 허용, 목록 통째 읽기는 로그인한 사람만
+    match /phone_index/{phone} {
+      allow get: if true;
+      allow list: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+
+    // 버전·공지 등: 누구나 읽기, 로그인한 사람 쓰기 (지금과 같음)
+    match /system/{doc=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // [다이어리] 내 일정: 본인만 읽기/쓰기
+    match /diary/{uid}/{doc=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // 그 외 전부: 로그인한 사람만 (지금과 같음) — 위 3개는 제외
+    match /{col}/{doc=**} {
+      allow read, write: if request.auth != null
+                         && col != 'diary' && col != 'phone_index' && col != 'system';
+    }
+  }
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- [다이어리 위젯] 크기·갱신 주기 (30분마다 다시 그림: 날짜가 바뀌면 오늘 표시가 옮겨감) -->
+<appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+    android:minWidth="250dp"
+    android:minHeight="250dp"
+    android:targetCellWidth="4"
+    android:targetCellHeight="5"
+    android:minResizeWidth="180dp"
+    android:minResizeHeight="180dp"
+    android:resizeMode="horizontal|vertical"
+    android:updatePeriodMillis="1800000"
+    android:initialLayout="@layout/diary_widget"
+    android:previewImage="@drawable/diary_widget_preview"
+    android:widgetCategory="home_screen" />

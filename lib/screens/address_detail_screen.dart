@@ -142,9 +142,7 @@ class _AddressDetailScreenState extends State<AddressDetailScreen> {
 
     return Scaffold(
       appBar: AppBar(
-          title: Text(widget.title),
-          backgroundColor: Colors.indigo,
-          foregroundColor: Colors.white),
+          title: Text(widget.title)),
       body: SingleChildScrollView(
         child: Padding(
           padding: const EdgeInsets.all(16.0),

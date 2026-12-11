@@ -163,13 +163,10 @@ class _ProcessScreenState extends State<ProcessScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text("진행 내역"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
       ),
       floatingActionButton: _canEdit
           ? FloatingActionButton(
-              backgroundColor: Colors.indigo,
-              child: const Icon(Icons.add, color: Colors.white),
+              child: const Icon(Icons.add),
               onPressed: () => _navigateToDetail(null),
             )
           : null,
@@ -319,14 +316,12 @@ class _ProcessDetailScreenState extends State<ProcessDetailScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.item == null ? "새 항목 추가" : "상세 정보"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
         actions: [
           if (widget.canEdit)
             TextButton(
               onPressed: _submit,
               child: const Text("저장",
-                  style: TextStyle(color: Colors.white, fontSize: 16)),
+                  style: TextStyle(fontSize: 16)),
             ),
         ],
       ),

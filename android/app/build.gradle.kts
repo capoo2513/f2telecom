@@ -73,4 +73,6 @@ flutter {
 // [실사] 밴드 공유용 FileProvider
 dependencies {
     implementation("androidx.core:core:1.13.1")
+    // [다이어리 위젯] 앱을 열지 않아도 주기적으로 일정 받아오기
+    implementation("androidx.work:work-runtime:2.9.1")
 }

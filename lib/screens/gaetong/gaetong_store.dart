@@ -227,3 +227,42 @@ class CenterService {
     }
   }
 }
+
+// ============================================================
+// NIA측정 → 호시험 대상 (Firebase NiaQueue)
+//   NIA측정으로 밴드에 올린(완료 처리한) 개통만 한 건씩 남김 → 호시험(AI비서)이 받아 감
+//   status: 대기 → (호시험 쪽에서) 받음/처리
+//   인터넷이 없으면 휴대폰에 쌓였다가 연결되면 올라감
+// ============================================================
+class NiaService {
+  static final _col = FirebaseFirestore.instance.collection('NiaQueue');
+
+  /// 올린 문서 id (되돌리기용). 기다리지 않고 바로 돌려줌
+  static String add({
+    required List<String> names,
+    required String tplName,
+    required String tech,
+    required String body,
+  }) {
+    final user = FirebaseAuth.instance.currentUser;
+    final ref = _col.doc();
+    ref.set({
+      'names': names,
+      'station': names.isNotEmpty ? names.first : '',
+      'tpl': tplName,
+      'tech': tech,
+      'measure': 'NIA측정',
+      'body': body,
+      'uid': user?.uid ?? '',
+      'user': user?.displayName ?? user?.email ?? user?.phoneNumber ?? '',
+      'createdAt': FieldValue.serverTimestamp(),
+      'status': '대기',
+    }).catchError((_) {});
+    return ref.id;
+  }
+
+  /// [못 올림] 되돌리기 → 기록 지움
+  static void cancel(String id) {
+    _col.doc(id).delete().catchError((_) {});
+  }
+}

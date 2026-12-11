@@ -7,6 +7,8 @@ import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart'; // ★ 버전 확인용 패키지
 import 'package:url_launcher/url_launcher.dart';
+import 'package:intl/intl.dart';
+import '../theme/app_theme.dart';
 
 import 'address_book_screen.dart';
 import 'schedule_screen.dart';
@@ -15,8 +17,11 @@ import 'du_process_screen.dart';
 import 'admin_screen.dart';
 import 'account_sheet.dart';
 import '../utils/version_util.dart';
+import '../utils/notice_service.dart';
 import 'survey/survey_screen.dart';
 import 'gaetong/gaetong_screen.dart';
+import '../diary/diary_screen.dart';
+import '../diary/diary_widget.dart';
 // import '../utils/suggestion_helper.dart'; // (없으면 주석 처리)
 
 // 임시 페이지
@@ -26,7 +31,7 @@ class PlaceholderScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(title), backgroundColor: Colors.indigo),
+      appBar: AppBar(title: Text(title)),
       body: Center(child: Text("$title 화면 준비 중입니다.")),
     );
   }
@@ -58,6 +63,11 @@ class _HomeScreenState extends State<HomeScreen> {
     _recordLoginTime();
     _listenToSystem();
     _getAppVersion(); // ★ [추가됨] 시작할 때 버전 가져오기
+    DiaryWidgetSync.push(); // [다이어리 위젯] 앱을 열 때마다 위젯 자료 새로 저장
+    // 공지사항 (관리자 메뉴 → 공지사항): 접속하면 한 장씩 [확인]
+    Future.delayed(const Duration(milliseconds: 800), () {
+      if (mounted) NoticeService.showPending(context);
+    });
 
     _scrollController.addListener(() {
       if (_scrollController.position.pixels > 10) {
@@ -342,9 +352,6 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   // 홈 화면에는 권한 점수가 1 이상인 메뉴만 표시
-  static const _menuKeys = [
-    'address', 'schedule', 'process', 'du_process', 'new_process', 'material'
-  ];
   bool _canSee(String key) => ((_myScores[key] ?? 0) as num) > 0;
   // 실사·개통은 '조회' 이상(2점~)만 메뉴가 보이고 사용 가능 (잠금·제한은 안 보임)
   bool _canUse(String key) => ((_myScores[key] ?? 0) as num) >= 2;
@@ -372,102 +379,99 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    // [디자인] C안 파스텔 타일 — 기능·권한 확인은 그대로, 모양만 변경
+    final tiles = <Widget>[
+      if (_canSee("address"))
+        _buildMenuButton("주소록", "국소 주소·연락처", Icons.import_contacts_outlined,
+            AppColors.address, "address", const AddressBookScreen()),
+      if (_canSee("schedule"))
+        _buildMenuButton("일정", "팀 일정 보기", Icons.calendar_month_outlined,
+            AppColors.schedule, "schedule", const ScheduleScreen()),
+      if (_canSee("process"))
+        _buildMenuButton("진행사항", "공사 진행 현황", Icons.assignment_outlined,
+            AppColors.process, "process", const ProcessScreen()),
+      if (_canSee("du_process"))
+        _buildMenuButton("DU 진행", "DU 작업 현황", Icons.router_outlined,
+            AppColors.du, "du_process", const DuProcessScreen()),
+      if (_canUse("new_process"))
+        _buildMenuButton("실사", "사진·항목 → 밴드", Icons.photo_camera_outlined,
+            AppColors.survey, "new_process", const SurveyStartScreen()),
+      if (_canUse("material"))
+        _buildMenuButton("개통", "개통 양식 작성", Icons.cable_outlined,
+            AppColors.gaetong, "material", const GaetongStartScreen()),
+    ];
+
     return Scaffold(
       appBar: AppBar(
-        // ★ [수정됨] 제목 옆에 버전 표시 (v1.1.3)
+        // 제목 옆에 버전 표시
         title: Row(
-          mainAxisSize: MainAxisSize.min, // 가운데 정렬 유지
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.baseline,
+          textBaseline: TextBaseline.alphabetic,
           children: [
-            const Text(
-              'F2 Telecom',
-              style:
-                  TextStyle(fontWeight: FontWeight.bold, color: Colors.white),
-            ),
-            const SizedBox(width: 8), // 간격
+            const Text('F2 Telecom'),
+            const SizedBox(width: 8),
             Text(
-              "v$_appVersion", // 버전 텍스트
-              style: const TextStyle(fontSize: 14, color: Colors.white70),
+              "v$_appVersion",
+              style: const TextStyle(
+                  fontSize: 12, fontWeight: FontWeight.w500, color: AppColors.muted),
             ),
           ],
         ),
-        backgroundColor: Colors.indigo,
-        centerTitle: true,
         actions: [
           // 내 정보: 비밀번호 변경 / 이메일 변경 / 로그아웃
-          IconButton(
-            icon: const Icon(Icons.account_circle, color: Colors.white),
-            tooltip: '내 정보',
-            onPressed: () => showAccountSheet(context),
-          ),
+          _roundIconButton(Icons.person_outline, '내 정보', () => showAccountSheet(context)),
           if (_isAdmin)
-            IconButton(
-              icon: const Icon(Icons.admin_panel_settings, color: Colors.white),
-              onPressed: () => Navigator.push(context,
-                  MaterialPageRoute(builder: (context) => const AdminScreen())),
-            ),
+            _roundIconButton(Icons.admin_panel_settings_outlined, '관리자', () =>
+                Navigator.push(context,
+                    MaterialPageRoute(builder: (context) => const AdminScreen()))),
+          const SizedBox(width: 12),
         ],
       ),
       floatingActionButton: _isAdmin
           ? null
           : FloatingActionButton.extended(
-              backgroundColor: Colors.indigo,
-              icon: const Icon(Icons.feedback, color: Colors.white),
-              label: _isFabExtended
-                  ? const Text("건의사항", style: TextStyle(color: Colors.white))
-                  : const SizedBox.shrink(),
+              icon: const Icon(Icons.chat_bubble_outline),
+              label: _isFabExtended ? const Text("건의사항") : const SizedBox.shrink(),
+              extendedIconLabelSpacing: _isFabExtended ? 8 : 0,
               onPressed: _showSuggestionDialogInternal,
             ),
       body: Stack(
         children: [
-          Padding(
-            padding: const EdgeInsets.all(20.0),
-            child: Column(
-              children: [
-                const SizedBox(height: 10),
-                const Text("업무를 선택해주세요",
-                    style:
-                        TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                const SizedBox(height: 20),
-                Expanded(
-                  child: !_scoresLoaded
-                      ? const Center(child: CircularProgressIndicator())
-                      : !_menuKeys.any(_canSee)
-                          ? const Center(
-                              child: Text("사용 권한이 있는 메뉴가 없습니다.\n관리자에게 문의하세요.",
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(fontSize: 16, color: Colors.grey)),
-                            )
-                          : GridView.count(
-                              controller: _scrollController,
-                              crossAxisCount: 2,
-                              crossAxisSpacing: 15,
-                              mainAxisSpacing: 15,
-                              childAspectRatio: 1.1,
-                              children: [
-                                if (_canSee("address"))
-                                  _buildMenuButton("주소록", Icons.import_contacts,
-                                      Colors.blue, "address", const AddressBookScreen()),
-                                if (_canSee("schedule"))
-                                  _buildMenuButton("일정", Icons.calendar_month, Colors.green,
-                                      "schedule", const ScheduleScreen()),
-                                if (_canSee("process"))
-                                  _buildMenuButton("진행사항", Icons.assignment, Colors.orange,
-                                      "process", const ProcessScreen()),
-                                if (_canSee("du_process"))
-                                  _buildMenuButton("DU 진행", Icons.router, Colors.red,
-                                      "du_process", const DuProcessScreen()),
-                                if (_canUse("new_process"))
-                                  _buildMenuButton("실사", Icons.fact_check, Colors.teal,
-                                      "new_process", const SurveyStartScreen()),
-                                if (_canUse("material"))
-                                  _buildMenuButton("개통", Icons.cable, Colors.purple,
-                                      "material", const GaetongStartScreen()),
-                              ],
-                            ),
+          !_scoresLoaded
+              ? const Center(child: CircularProgressIndicator())
+              : SingleChildScrollView(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 100),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(DateFormat('M월 d일 EEEE', 'ko').format(DateTime.now()),
+                          style: const TextStyle(fontSize: 14, color: AppColors.muted)),
+                      const SizedBox(height: 2),
+                      const Text("무엇을 할까요?",
+                          style: TextStyle(
+                              fontSize: 26,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.6,
+                              color: AppColors.ink)),
+                      const SizedBox(height: 16),
+                      // 다이어리: 누구나 쓰므로 항상 맨 위에 크게
+                      _buildDiaryTile(),
+                      const SizedBox(height: 12),
+                      if (tiles.isNotEmpty)
+                        GridView.count(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          crossAxisCount: 2,
+                          crossAxisSpacing: 12,
+                          mainAxisSpacing: 12,
+                          childAspectRatio: 1.3,
+                          children: tiles,
+                        ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
           if (_isDownloading)
             Container(
               color: Colors.black54,
@@ -479,22 +483,89 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
-  Widget _buildMenuButton(
-      String title, IconData icon, Color color, String key, Widget nextPage) {
-    return InkWell(
-      onTap: () => _handleMenuTap(key, nextPage),
-      child: Card(
-        elevation: 4,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(15)),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(icon, size: 40, color: color),
-            const SizedBox(height: 10),
-            Text(title,
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ],
+  Widget _roundIconButton(IconData icon, String tooltip, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 6),
+      child: IconButton.filledTonal(
+        style: IconButton.styleFrom(
+            backgroundColor: AppColors.soft, foregroundColor: AppColors.subInk),
+        icon: Icon(icon),
+        tooltip: tooltip,
+        onPressed: onTap,
+      ),
+    );
+  }
+
+  // 다이어리 큰 타일 (권한 확인 없이 바로 엶)
+  Widget _buildDiaryTile() {
+    const tone = AppColors.diary;
+    return Material(
+      color: tone.bg,
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () => Navigator.push(
+            context, MaterialPageRoute(builder: (context) => const DiaryScreen())),
+        child: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text("다이어리",
+                        style: TextStyle(
+                            fontSize: 20, fontWeight: FontWeight.w800, color: Color(0xFF2A2470))),
+                    SizedBox(height: 4),
+                    Text("내 일정·위젯", style: TextStyle(fontSize: 13, color: Color(0xFF4A3FB5))),
+                  ],
+                ),
+              ),
+              Container(
+                width: 56,
+                height: 56,
+                decoration: BoxDecoration(
+                    color: Colors.white, borderRadius: BorderRadius.circular(18)),
+                child: Icon(Icons.event_note_outlined, size: 28, color: tone.fg),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // 권한 있는 메뉴 타일 (누르면 권한 확인 후 이동)
+  Widget _buildMenuButton(String title, String sub, IconData icon, MenuTone tone,
+      String key, Widget nextPage) {
+    return Material(
+      color: tone.bg,
+      borderRadius: BorderRadius.circular(24),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(24),
+        onTap: () => _handleMenuTap(key, nextPage),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 16, 12, 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Icon(icon, size: 30, color: tone.fg),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title,
+                      style: const TextStyle(
+                          fontSize: 17, fontWeight: FontWeight.w800, color: AppColors.ink)),
+                  Text(sub,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 12, color: AppColors.subInk)),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
     );

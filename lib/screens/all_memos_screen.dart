@@ -15,8 +15,6 @@ class AllMemosScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text("모든 메모 모아보기"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
       ),
       body: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance

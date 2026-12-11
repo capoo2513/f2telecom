@@ -1,0 +1,48 @@
+// Firestore 보안 규칙 (다이어리 규칙 + NiaQueue 추가)  2026-12-12
+// 적용: Firebase 콘솔(f2-telecom-online) > Firestore Database > 규칙 > 아래 내용으로 바꾸고 [게시]
+// ※ 바꾸기 전에 지금 규칙을 복사해서 보관해 두세요 (문제가 생기면 되돌리기용)
+// ※ 지금 콘솔 규칙이 firestore_rules_다이어리.txt 와 같을 때 기준입니다. 다르면 NiaQueue 블록만 추가하세요.
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 전화번호 → 이메일: 번호를 아는 1건 조회만 허용, 목록 통째 읽기는 로그인한 사람만
+    match /phone_index/{phone} {
+      allow get: if true;
+      allow list: if request.auth != null;
+      allow write: if request.auth != null;
+    }
+
+    // 버전·공지 등: 누구나 읽기, 로그인한 사람 쓰기 (지금과 같음)
+    match /system/{doc=**} {
+      allow read: if true;
+      allow write: if request.auth != null;
+    }
+
+    // [다이어리] 내 일정: 본인만 읽기/쓰기
+    match /diary/{uid}/{doc=**} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // [호시험] NIA측정 개통 기록 (앱 개통 #56~)
+    //  - 만들기: 로그인한 사람이 '본인 이름(uid)'으로, 상태 '대기'로만
+    //  - 지우기: 올린 본인만 ([못 올림] 되돌리기)
+    //  - 읽기·상태 바꾸기: 엑셀 동기화 계정(excel-sync)만 → 호시험리스트 매크로가 받아 감
+    //    (팀원은 목록을 볼 수 없음)
+    match /NiaQueue/{id} {
+      allow create: if request.auth != null
+                    && request.resource.data.uid == request.auth.uid
+                    && request.resource.data.status == '대기';
+      allow delete: if request.auth != null && resource.data.uid == request.auth.uid;
+      allow read, update: if request.auth != null
+                          && request.auth.token.email == 'excel-sync@f2telecom.com';
+    }
+
+    // 그 외 전부: 로그인한 사람만 (지금과 같음) — 위 4개는 제외
+    match /{col}/{doc=**} {
+      allow read, write: if request.auth != null
+                         && col != 'diary' && col != 'phone_index' && col != 'system'
+                         && col != 'NiaQueue';
+    }
+  }
+}

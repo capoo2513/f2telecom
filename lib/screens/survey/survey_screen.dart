@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:csv/csv.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:photo_manager/photo_manager.dart';
 
 import 'survey_templates.dart';
 import 'survey_photo_service.dart';
@@ -13,6 +15,9 @@ import 'survey_camera_screen.dart';
 import 'survey_draft_store.dart';
 import 'record_list_sheet.dart';
 import 'photo_viewer_page.dart';
+import 'app_gallery_page.dart';
+import 'gallery_move_store.dart';
+import '../gaetong/site_names.dart' show SiteNameService;
 import '../gaetong/gaetong_store.dart' show CenterService;
 
 const _bandGreen = Color(0xFF00A032);
@@ -47,7 +52,7 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
   final Map<String, String> _addressByName = {};
   final _stationCtrl = TextEditingController();
   final _floorCtrl = TextEditingController();
-  String _kind = ''; // 상면 / 입전 / 집중통
+  String _kind = ''; // 상면 / 입전 / 집중통 / 일반 ('' = 첫 화면: 실사 종류 고르기)
   SurveyTemplate? _selected;
   List<SurveyDraft> _drafts = [];
   List<String> _centerNames = []; // 엑셀 통합국 시트 E열 중심국명 (Firebase CenterData)
@@ -70,8 +75,9 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
   /// 입력한 글자가 들어간 중심국명 (띄어쓰기·대소문자 무시, 앞부분 일치 먼저, 최대 8개)
   List<String> _centerMatches() {
     String norm(String x) => x.replaceAll(RegExp(r'\s+'), '').toLowerCase();
-    // 여러 줄이면 지금 쓰고 있는 마지막 줄로 찾음
-    final last = _stationCtrl.text.split('\n').last;
+    // 리모트·일반 실사는 자동완성 없음 (직접 입력)
+    if (!(_selected?.autoName ?? false)) return [];
+    final last = _stationCtrl.text;
     final q = norm(last);
     if (q.isEmpty) return [];
     final hit = _centerNames.where((n) => norm(n).contains(q)).toList();
@@ -121,8 +127,8 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
     if (mounted) setState(() => _drafts = list);
   }
 
-  /// 국소명 (여러 줄이면 빈 줄 빼고 줄바꿈으로 이음)
-  String get _station => _stationLines(_stationCtrl.text).join('\n');
+  /// 국소명 (한 개만 입력)
+  String get _station => _stationLines(_stationCtrl.text).join(' ');
 
   void _snack(String msg) {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
@@ -130,6 +136,8 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
 
   Future<void> _openForm(SurveyTemplate tpl, String station, String floor,
       SurveyDraft? draft) async {
+    // 입력 화면에서 돌아왔을 때 국소명 칸에 커서가 다시 들어가 키패드가 뜨지 않게
+    FocusManager.instance.primaryFocus?.unfocus();
     await Navigator.push(
       context,
       MaterialPageRoute(
@@ -146,7 +154,6 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
   }
 
   Future<void> _start() async {
-    if (_station.isEmpty) return _snack('국소명을 먼저 입력해주세요.');
     if (_kind.isEmpty) return _snack('실사 종류를 선택해주세요.');
     final tpl = _selected;
     if (tpl == null) {
@@ -154,6 +161,7 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
           ? '집·중·통 / 리모트 를 선택해주세요.'
           : '4G / 5G 구분을 선택해주세요.');
     }
+    if (_station.isEmpty) return _snack('국소명을 입력해주세요.');
 
     final existing = await SurveyDraftStore.find(_station, tpl.id);
     if (!mounted) return;
@@ -250,209 +258,258 @@ class _SurveyStartScreenState extends State<SurveyStartScreen> {
     ['상면', '랙증설 상면실사', '4G / 5G'],
     ['입전', '입전 실사', '4G / 5G · 기존랙'],
     ['집중통', '집·중·통 / 리모트 실사', '집·중·통 · 리모트'],
+    ['일반', '일반 실사', '형태 · 출입방법 · 전화번호 · 기타 · 사진'],
   ];
 
-  Widget _title(String t) => Padding(
-        padding: const EdgeInsets.only(top: 22, bottom: 8),
+  String get _kindName => _kind.isEmpty ? '실사' : _kinds.firstWhere((k) => k[0] == _kind)[1];
+
+  /// 실사 종류를 누르면 그 실사 화면으로 (구분 · 국소명 · 층). 일반 실사는 구분 없이 바로 양식 선택
+  void _enterKind(String k) {
+    final list = kSurveyTemplates.where((t) => t.place == k).toList();
+    // 실사 종류마다 따로: 다른 종류에서 넣던 국소명·층은 비움
+    _stationCtrl.clear();
+    _floorCtrl.clear();
+    setState(() {
+      _kind = k;
+      _selected = list.length == 1 ? list.first : null;
+    });
+  }
+
+  void _leaveKind() {
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() {
+      _kind = '';
+      _selected = null;
+    });
+  }
+
+  Widget _title(String t, {double top = 22}) => Padding(
+        padding: EdgeInsets.only(top: top, bottom: 8),
         child: Text(t,
             style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
       );
 
   @override
   Widget build(BuildContext context) {
-    final address = _addressByName[_firstStation(_station)] ?? '';
+    return PopScope(
+      // 실사 종류 화면 안에서 뒤로 → 첫 화면(실사 종류 고르기)으로
+      canPop: _kind.isEmpty,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _leaveKind();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(_kindName),
+        ),
+        body: SafeArea(child: _kind.isEmpty ? _buildKindList() : _buildKindScreen()),
+      ),
+    );
+  }
+
+  // ----- 첫 화면: 임시저장 + 실사 종류 -----
+  Widget _buildKindList() {
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+      children: [
+        if (_drafts.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 14),
+            child: RecordCountButton(
+              icon: Icons.save_outlined,
+              label: '임시저장된 실사',
+              count: _drafts.length,
+              hint: '눌러서 목록 보기 · 이어서 하기 ›',
+              bg: Colors.amber.shade50,
+              border: Colors.amber.shade300,
+              fg: Colors.brown.shade700,
+              onTap: _showDrafts,
+            ),
+          ),
+        _title('실사 종류를 선택하세요', top: 0),
+        for (final k in _kinds)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: _KindButton(label: k[1], sub: k[2], selected: false, onTap: () => _enterKind(k[0])),
+          ),
+        const SizedBox(height: 16),
+        // 설치된 앱이 최신인지 확인용 (코드 바꿀 때마다 올림)
+        const Center(
+          child: Text('실사 빌드 2026-12-12 #37',
+              style: TextStyle(fontSize: 11, color: Colors.grey)),
+        ),
+      ],
+    );
+  }
+
+  // ----- 실사 종류 안: 구분 · 국소명 · 층 + 맨 아래 [실사 시작] -----
+  //  시작 버튼은 목록 밖 맨 아래 → 키패드가 올라오면 버튼도 키패드 바로 위로 같이 올라감 (스크롤 불필요)
+  Widget _buildKindScreen() {
+    final address = _addressByName[_station] ?? '';
     final floor = _floorCtrl.text.trim();
     final tplList = kSurveyTemplates.where((t) => t.place == _kind).toList();
+    final hasChoice = tplList.length > 1;
+    final auto = _selected?.autoName ?? false;
+    final matches = _stationFocus.hasFocus ? _centerMatches() : const <String>[];
+    var no = 0;
+    String num() => const ['①', '②', '③', '④'][no++];
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('실사'),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
-      ),
-      // 시작 버튼은 화면 맨 아래 고정 (스크롤 안 해도 보임) — 국소명·구분을 다 고르면 진한 색
-      bottomNavigationBar: Container(
-        padding: const EdgeInsets.all(10),
-        decoration: const BoxDecoration(color: Colors.white, border: Border(top: BorderSide(color: Color(0xFFE3E5EC)))),
-        child: ValueListenableBuilder<TextEditingValue>(
-          valueListenable: _stationCtrl,
-          builder: (_, v, __) {
-            final ready = _selected != null && v.text.trim().isNotEmpty;
-            return SizedBox(
-              height: 52,
-              child: ElevatedButton.icon(
-                onPressed: _start,
-                icon: const Icon(Icons.arrow_forward),
-                label: Text(_selected != null ? '${_selected!.name} 실사 시작' : '실사 시작',
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17)),
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: ready ? Colors.indigo : const Color(0xFF9FA8DA),
-                  foregroundColor: Colors.white,
-                  shape: const StadiumBorder(),
-                ),
-              ),
-            );
-          },
-        ),
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
-          children: [
-            // ----- 임시저장: 버튼 하나 → 누르면 목록 -----
-            if (_drafts.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 4),
-                child: RecordCountButton(
-                  icon: Icons.save_outlined,
-                  label: '임시저장된 실사',
-                  count: _drafts.length,
-                  hint: '눌러서 목록 보기 · 이어서 하기 ›',
-                  bg: Colors.amber.shade50,
-                  border: Colors.amber.shade300,
-                  fg: Colors.brown.shade700,
-                  onTap: _showDrafts,
-                ),
-              ),
-
-            // ----- ① 국소명 -----
-            _title('① 국소명'),
-            TextField(
-              controller: _stationCtrl,
-              focusNode: _stationFocus,
-              // 여러 줄 입력 가능 — 줄 수만큼 칸이 늘어나고 아래 항목은 스크롤
-              keyboardType: TextInputType.multiline,
-              minLines: 1,
-              maxLines: null,
-              onChanged: (_) => setState(() {}),
-              decoration: InputDecoration(
-                hintText: '국소명 입력 (여러 개면 줄을 바꿔서 입력)',
-                prefixIcon: const Icon(Icons.cell_tower),
-                border: const OutlineInputBorder(),
-                suffixIcon: _stationCtrl.text.isEmpty
-                    ? null
-                    : IconButton(
-                        icon: const Icon(Icons.clear),
-                        onPressed: () => setState(() => _stationCtrl.clear()),
-                      ),
-              ),
-            ),
-            if (_stationFocus.hasFocus && _centerMatches().isNotEmpty)
-              Container(
-                margin: const EdgeInsets.only(top: 4),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  border: Border.all(color: Colors.indigo.shade100),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Column(
+    return Column(
+      children: [
+        Expanded(
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+            children: [
+              // ----- 구분 (4G / 5G, 집·중·통 / 리모트) — 한 줄에 나란히 -----
+              if (hasChoice) ...[
+                _title('${num()} 구분', top: 0),
+                Row(
                   children: [
-                    for (final n in _centerMatches())
-                      ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.location_city, size: 20, color: Colors.indigo),
-                        title: Text(n, style: const TextStyle(fontSize: 15)),
-                        onTap: () {
-                          // 마지막 줄만 고른 이름으로 바꿈 (위 줄들은 그대로)
-                          final ls = _stationCtrl.text.split('\n');
-                          ls[ls.length - 1] = n;
-                          final t = ls.join('\n');
-                          _stationCtrl.text = t;
-                          _stationCtrl.selection = TextSelection.collapsed(offset: t.length);
-                          FocusScope.of(context).unfocus();
-                          setState(() {});
-                        },
+                    for (int i = 0; i < tplList.length; i++) ...[
+                      if (i > 0) const SizedBox(width: 8),
+                      Expanded(
+                        child: SizedBox(
+                          height: 52,
+                          child: _selected?.id == tplList[i].id
+                              ? ElevatedButton(
+                                  onPressed: () => setState(() => _selected = tplList[i]),
+                                  style: ElevatedButton.styleFrom(
+                                      backgroundColor: Colors.indigo,
+                                      foregroundColor: Colors.white,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                                  child: Text(tplList[i].choiceName,
+                                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                                )
+                              : OutlinedButton(
+                                  onPressed: () => setState(() => _selected = tplList[i]),
+                                  style: OutlinedButton.styleFrom(
+                                      foregroundColor: Colors.black87,
+                                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                                  child: Text(tplList[i].choiceName,
+                                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+                                ),
+                        ),
                       ),
+                    ],
                   ],
                 ),
-              ),
-            if (_stationLines(_station).length > 1)
-              Padding(
-                padding: const EdgeInsets.only(top: 6, left: 4),
-                child: Text(
-                    "국소 ${_stationLines(_station).length}개 · 사진 폴더는 첫 줄 이름 '${_firstStation(_station)}'",
-                    style: const TextStyle(color: Colors.grey)),
-              ),
-            if (address.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6, left: 4),
-                child: Text('주소: $address',
-                    style: const TextStyle(color: Colors.grey)),
-              ),
+                if (_selected != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 4),
+                    child: Text('항목: ${_selected!.summary}',
+                        style: const TextStyle(fontSize: 12, color: Colors.grey)),
+                  ),
+              ],
 
-            // ----- ② 층 -----
-            _title('② 층'),
-            TextField(
-              controller: _floorCtrl,
-              keyboardType: TextInputType.number,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              onChanged: (_) => setState(() {}),
-              decoration: const InputDecoration(
-                hintText: '숫자만 입력 (예: 3)',
-                prefixIcon: Icon(Icons.stairs),
-                suffixText: '층',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (floor.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 6, left: 4),
-                child: Text("밴드에는 '$floor층'으로 표시돼요",
-                    style: const TextStyle(color: Colors.grey)),
-              ),
-
-            // ----- ③ 실사 종류 -----
-            _title('③ 실사 종류'),
-            for (final k in _kinds)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 8),
-                child: _KindButton(
-                  label: k[1],
-                  sub: k[2],
-                  selected: _kind == k[0],
-                  onTap: () => setState(() {
-                    _kind = k[0];
-                    _selected = null;
-                  }),
+              // 구분을 고르면 국소명 · 층
+              if (_selected != null) ...[
+                // ----- 국소명 (한 개) -----
+                _title('${num()} 국소명', top: hasChoice ? 22 : 0),
+                Padding(
+                  padding: const EdgeInsets.only(left: 4, bottom: 8),
+                  child: Text(
+                      auto ? '통합국 목록에서 검색 · 일부만 쳐도 비슷한 국소명이 아래에 떠요' : '직접 입력 (자동완성 없음)',
+                      style: TextStyle(fontSize: 12, color: auto ? Colors.indigo : Colors.grey)),
                 ),
-              ),
+                TextField(
+                  controller: _stationCtrl,
+                  focusNode: _stationFocus,
+                  // 칸 밖을 누르면 키패드 닫힘
+                  onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+                  textInputAction: TextInputAction.done,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: auto ? '국소명 검색' : '국소명 직접 입력',
+                    prefixIcon: const Icon(Icons.cell_tower),
+                    border: const OutlineInputBorder(),
+                    suffixIcon: _stationCtrl.text.isEmpty
+                        ? null
+                        : IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () => setState(() => _stationCtrl.clear()),
+                          ),
+                  ),
+                ),
+                if (matches.isNotEmpty)
+                  // 목록은 국소명 칸과 한 묶음 (목록을 눌러도 '칸 밖'으로 치지 않음)
+                  TextFieldTapRegion(
+                    child: Container(
+                      margin: const EdgeInsets.only(top: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        border: Border.all(color: Colors.indigo.shade100),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Column(
+                        children: [
+                          for (final n in matches)
+                            ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.location_city, size: 20, color: Colors.indigo),
+                              title: Text(n, style: const TextStyle(fontSize: 15)),
+                              onTap: () {
+                                _stationCtrl.text = n;
+                                _stationCtrl.selection = TextSelection.collapsed(offset: n.length);
+                                FocusScope.of(context).unfocus();
+                                setState(() {});
+                              },
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                if (address.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 4),
+                    child: Text('주소: $address', style: const TextStyle(color: Colors.grey)),
+                  ),
 
-            // ----- ④ 구분 -----
-            if (_kind.isNotEmpty) ...[
-              _title('④ ${_kinds.firstWhere((k) => k[0] == _kind)[1]} 구분'),
-              ...tplList.map((t) {
-                final sel = _selected?.id == t.id;
-                return Card(
-                  elevation: sel ? 3 : 1,
-                  color: sel ? Colors.indigo.shade50 : null,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: BorderSide(
-                        color: sel ? Colors.indigo : Colors.grey.shade300,
-                        width: sel ? 2 : 1),
+                // ----- 층 -----
+                _title('${num()} 층'),
+                TextField(
+                  controller: _floorCtrl,
+                  keyboardType: TextInputType.number,
+                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                  onTapOutside: (_) => FocusManager.instance.primaryFocus?.unfocus(),
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(
+                    hintText: '숫자만 입력 (예: 3)',
+                    prefixIcon: Icon(Icons.stairs),
+                    suffixText: '층',
+                    border: OutlineInputBorder(),
                   ),
-                  child: ListTile(
-                    onTap: () => setState(() => _selected = t),
-                    leading: Icon(
-                        sel ? Icons.radio_button_checked : Icons.radio_button_off,
-                        color: Colors.indigo),
-                    title: Text(t.choiceName,
-                        style: const TextStyle(fontWeight: FontWeight.bold)),
-                    subtitle: Text(t.summary, style: const TextStyle(fontSize: 12)),
+                ),
+                if (floor.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6, left: 4),
+                    child: Text("밴드에는 '$floor층'으로 표시돼요", style: const TextStyle(color: Colors.grey)),
                   ),
-                );
-              }),
+              ],
             ],
-
-            const SizedBox(height: 16),
-            // 설치된 앱이 최신인지 확인용 (코드 바꿀 때마다 올림)
-            const Center(
-              child: Text('실사 빌드 2026-11-05 #22',
-                  style: TextStyle(fontSize: 11, color: Colors.grey)),
-            ),
-          ],
+          ),
         ),
-      ),
+        // ----- 맨 아래 고정 [실사 시작] -----
+        Container(
+          padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+          decoration: const BoxDecoration(
+              color: Colors.white, border: Border(top: BorderSide(color: Color(0xFFE3E5EC)))),
+          child: SizedBox(
+            width: double.infinity,
+            height: 52,
+            child: ElevatedButton.icon(
+              onPressed: _start,
+              icon: const Icon(Icons.arrow_forward),
+              label: Text(_selected != null ? '${_selected!.name} 실사 시작' : '실사 시작',
+                  maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 17)),
+              style: ElevatedButton.styleFrom(
+                backgroundColor:
+                    _selected != null && _station.isNotEmpty ? Colors.indigo : const Color(0xFF9FA8DA),
+                foregroundColor: Colors.white,
+                shape: const StadiumBorder(),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -710,25 +767,36 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
   }
 
   // ---------------- 사진 ----------------
-  Future<void> _takePhotos(_Inst inst, int r) async {
+  /// 사진 이름 표시 (Fuse 줄은 FA3 처럼 퓨즈번호)
+  String _photoLabel(_Inst inst, int r) {
     final row = inst.def.rows[r];
-    final key = _pKey(inst.path, r);
     String label = row.photo ?? '사진';
-    // Fuse 줄은 파일명에 FA3 처럼 퓨즈번호를 넣음
     final fi = row.fields.indexWhere((f) => f.type == FieldType.fuse);
     if (fi >= 0) {
       final fv = _fmt(row.fields[fi], _vKey(inst.path, r, fi));
       if (fv.isNotEmpty) label = fv;
     }
-    final base = fi >= 0
-        ? '${inst.display.split(' > ').first}_$label'
-        : '${inst.fileLabel}_$label';
+    return label;
+  }
+
+  /// 파일명 가운데 부분 (카메라·갤러리 같은 규칙)
+  String _photoBase(_Inst inst, int r) {
+    final row = inst.def.rows[r];
+    final label = _photoLabel(inst, r);
+    final fi = row.fields.indexWhere((f) => f.type == FieldType.fuse);
+    return fi >= 0 ? '${inst.display.split(' > ').first}_$label' : '${inst.fileLabel}_$label';
+  }
+
+  Future<void> _takePhotos(_Inst inst, int r) async {
+    final key = _pKey(inst.path, r);
+    final label = _photoLabel(inst, r);
+    final base = _photoBase(inst, r);
 
     final list = await Navigator.push<List<String>>(
       context,
       MaterialPageRoute(
         builder: (_) => SurveyCameraScreen(
-          station: _firstStation(widget.station), // 사진 폴더·파일명은 첫 줄
+          station: SiteNameService.folderName(widget.station), // 사진 폴더·파일명: 첫 줄, 긴 이름은 줄임 (장비 글자는 남김)
           baseName: base,
           label: '${inst.name} · $label',
           startNumber: (_photos[key]?.length ?? 0) + 1,
@@ -740,19 +808,359 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
     _changed();
   }
 
-  Future<void> _pickPhotos(_Inst inst, int r) async {
-    final key = _pKey(inst.path, r);
-    try {
-      final paths = await SurveyPhotoService.pickFromGallery(_firstStation(widget.station));
-      if (paths.isEmpty || !mounted) return;
-      setState(() => (_photos[key] ??= []).addAll(paths));
-      _changed();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('사진 선택 오류: $e')));
+  // ---------------- 갤러리 (개통과 같은 방식: 앱 자체 갤러리, 2026-11-06 #26) ----------------
+  // 사진 허용(모두/일부)이면 F2 앱 갤러리: 이미 넣은 사진 ✓ · 고른 순서 번호 → 고른 원본은 국소명 폴더로 옮김
+  //   ('매번 묻지 않게 설정' = 휴대폰 설정 > 미디어 관리 앱 > F2텔레콤 허용 → 다음부터 안내·확인창 없이 바로 옮김)
+  // 허용 안 하면 예전처럼 휴대폰 기본 사진 선택기 + 국소명 폴더에 복사
+  String get _photoStation => SiteNameService.folderName(widget.station);
+  static const _album = SurveyPhotoService.rootFolder; // F2실사
+
+  void _msg(String m) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(m)));
+  }
+
+  // 앱 폴더 사본 이름 'ga<사진id>_원래이름' 에서 사진 id 꺼내기 (✓ 표시용)
+  static final _gaId = RegExp(r'/ga(\d+)_[^/]*$');
+  String? _assetId(String path) => _gaId.firstMatch(path)?.group(1);
+
+  /// 사진 칸 이름 (✓ 표시·중복 알림용, 예: 정류기1 · 정류기)
+  String _slotName(String key) {
+    for (final inst in _allInstances()) {
+      for (int r = 0; r < inst.def.rows.length; r++) {
+        if (_pKey(inst.path, r) == key) return '${inst.display} · ${_photoLabel(inst, r)}';
       }
     }
+    return '다른 칸';
+  }
+
+  Future<void> _pickPhotos(_Inst inst, int r) async {
+    final key = _pKey(inst.path, r);
+    final base = _photoBase(inst, r);
+    final st = await AppGallery.ask(); // all / limited / denied
+    if (!mounted) return;
+    if (st == 'denied') return _pickSystem(key, base);
+    final station = _photoStation;
+    final used = <String, String>{};
+    _photos.forEach((k, l) {
+      for (final p in l) {
+        final id = _assetId(p);
+        if (id != null) used.putIfAbsent(id, () => k == key ? '이 칸' : _slotName(k));
+      }
+    });
+    final picked = await Navigator.push<List<AssetEntity>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => AppGalleryPage(
+          title: '${inst.name} · ${_photoLabel(inst, r)}',
+          used: used,
+          limited: st == 'limited',
+        ),
+      ),
+    );
+    if (picked == null || picked.isEmpty || !mounted) return;
+    try {
+      final paths = <String>[];
+      final assets = <String, AssetEntity>{};
+      for (final e in picked) {
+        final f = await e.originFile ?? await e.file;
+        if (f == null) continue;
+        final p = await SurveyPhotoService.importFile(f, station, 'ga${e.id}_${SurveyPhotoService.safeName(e.title ?? 'photo.jpg')}');
+        paths.add(p);
+        assets[p] = e;
+      }
+      PhotoManager.clearFileCache().catchError((_) {});
+      if (paths.isEmpty || !mounted) return;
+      final add = await _checkDuplicates(key, paths);
+      if (add == null || add.isEmpty || !mounted) return;
+      final before = _photos[key]?.length ?? 0;
+      final have = await _sigsExcept(add);
+      setState(() => (_photos[key] ??= []).addAll(add));
+      _changed();
+      await _moveToFolder(add, assets, have, base, before + 1);
+    } catch (e) {
+      _msg('사진 불러오기 오류: $e');
+    }
+  }
+
+  // 고른 원본 사진을 갤러리 DCIM/F2실사/<국소명>/ 폴더로 옮김 (안드로이드가 '수정 허용' 확인창을 한 번 띄움)
+  //   이름은 카메라 사진과 같은 규칙, 이미 그 폴더에 있는 사진은 그대로
+  //   거부하거나 안드로이드 10 이하면 옮기지 않고 국소명 폴더에 복사
+  Future<void> _moveToFolder(List<String> add, Map<String, AssetEntity> assets, Set<String> have, String base, int firstNo) async {
+    final folder = SurveyPhotoService.safeName(_photoStation);
+    final target = 'DCIM/$_album/$folder';
+    final ids = <String>[], names = <String>[], paths = <String>[];
+    var no = firstNo;
+    for (final p in add) {
+      final n = no++;
+      final e = assets[p];
+      if (e == null) continue;
+      final rp = (e.relativePath ?? '').replaceAll(RegExp(r'/+$'), '');
+      if (rp == target) continue; // 이미 국소명 폴더에 있는 사진
+      if (ids.contains(e.id)) continue;
+      final t = e.title ?? '';
+      final dot = t.lastIndexOf('.');
+      final ext = dot > 0 ? t.substring(dot).toLowerCase() : '.jpg';
+      ids.add(e.id);
+      names.add('${folder}_${SurveyPhotoService.safeName(base)}_${n.toString().padLeft(2, '0')}$ext');
+      paths.add(p);
+    }
+    if (ids.isEmpty) return;
+    const ch = MethodChannel('f2telecom/gallery');
+    Future<Map<dynamic, dynamic>> manage() async {
+      try {
+        return await ch.invokeMethod<Map<dynamic, dynamic>>('canManageMedia') ?? const {};
+      } catch (_) {
+        return const {};
+      }
+    }
+
+    final mm = await manage();
+    if (!mounted) return;
+    if (mm['granted'] != true) {
+      final supported = mm['supported'] == true;
+      final choice = await showDialog<String>(
+        context: context,
+        barrierDismissible: false,
+        builder: (c) => AlertDialog(
+          title: Text('사진 ${ids.length}장을 국소 폴더로 옮길까요?'),
+          content: Text('갤러리의 $_album/$folder 폴더로 정리합니다.\n\n'
+              '• 옮기기: 다음에 뜨는 안드로이드 확인창에서 [허용]을 누르면 원본 사진이 이 폴더로 옮겨져요. (카메라 앨범에서는 빠져요)\n'
+              '  확인창에서 [거부]를 누르면 원본은 그대로 두고 이 폴더에 복사해요.\n'
+              '• 복사만: 확인창 없이 원본은 그대로 두고 이 폴더에 복사해요.'
+              '${supported ? '\n• 매번 묻지 않게 설정: 휴대폰 설정에서 F2텔레콤을 한 번 허용해 두면, 다음부터 이 안내와 확인창 없이 바로 옮겨요.' : ''}'),
+          actions: [
+            Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              if (supported)
+                ElevatedButton(
+                  onPressed: () => Navigator.pop(c, 'setup'),
+                  style: ElevatedButton.styleFrom(
+                      backgroundColor: Colors.indigo, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
+                  child: const Text('매번 묻지 않게 설정 (추천)', style: TextStyle(fontWeight: FontWeight.bold)),
+                ),
+              const SizedBox(height: 6),
+              supported
+                  ? OutlinedButton(
+                      onPressed: () => Navigator.pop(c, 'move'),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.indigo, minimumSize: const Size.fromHeight(44)),
+                      child: const Text('이번만 옮기기'),
+                    )
+                  : ElevatedButton(
+                      onPressed: () => Navigator.pop(c, 'move'),
+                      style: ElevatedButton.styleFrom(
+                          backgroundColor: Colors.indigo, foregroundColor: Colors.white, minimumSize: const Size.fromHeight(46)),
+                      child: const Text('옮기기'),
+                    ),
+              TextButton(onPressed: () => Navigator.pop(c, 'copy'), child: const Text('복사만')),
+            ]),
+          ],
+        ),
+      );
+      if (!mounted) return;
+      if (choice == 'copy' || choice == null) {
+        await _copyToFolder(paths, have, base, firstNo);
+        return;
+      }
+      if (choice == 'setup') {
+        try {
+          await ch.invokeMethod('openManageMedia');
+        } catch (_) {}
+        if (!mounted) return;
+        await showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (c) => AlertDialog(
+            title: const Text('매번 묻지 않게 설정'),
+            content: const Text('열린 설정 화면에서 F2텔레콤을 [허용]으로 바꾼 뒤 이 화면으로 돌아와 [계속]을 눌러주세요.\n'
+                '(설정 > 애플리케이션 > 특별한 접근 > 미디어 관리 앱 > F2텔레콤)'),
+            actions: [
+              ElevatedButton(
+                onPressed: () => Navigator.pop(c),
+                style: ElevatedButton.styleFrom(backgroundColor: Colors.indigo, foregroundColor: Colors.white),
+                child: const Text('계속'),
+              ),
+            ],
+          ),
+        );
+        if (!mounted) return;
+        if ((await manage())['granted'] == true) _msg('설정 완료 · 다음부터는 묻지 않고 바로 옮겨요');
+      }
+    }
+    // 빼기 하면 원래 자리로 되돌릴 수 있게 원래 폴더·이름 적어 두기
+    await GalleryMoveStore.remember({
+      for (final p in paths)
+        if (assets[p] != null) assets[p]!.id: (assets[p]!.relativePath ?? '', assets[p]!.title ?? ''),
+    });
+    Map<dynamic, dynamic> res;
+    try {
+      res = await ch.invokeMethod<Map<dynamic, dynamic>>(
+              'moveImages', {'ids': ids, 'album': '$_album/$folder', 'names': names}) ??
+          const {};
+    } catch (e) {
+      res = {'status': 'error: $e'};
+    }
+    if (!mounted) return;
+    final st = '${res['status'] ?? ''}';
+    final moved = (res['moved'] as int?) ?? 0;
+    if (st == 'ok' && moved > 0) {
+      _msg('갤러리 $_album/$folder 폴더로 $moved장 옮겼어요${moved < ids.length ? ' (${ids.length - moved}장은 못 옮김)' : ''}');
+      return;
+    }
+    // 옮기기를 거부했거나 못 하는 휴대폰 → 원본은 그대로 두고 국소명 폴더에 복사
+    await _copyToFolder(paths, have, base, firstNo);
+  }
+
+  // 휴대폰 기본 사진 선택기 (사진 허용을 안 했을 때) + 국소명 폴더에 복사
+  Future<void> _pickSystem(String key, String base) async {
+    try {
+      final paths = await SurveyPhotoService.pickFromGallery(_photoStation);
+      if (paths.isEmpty || !mounted) return;
+      final add = await _checkDuplicates(key, paths);
+      if (add == null || add.isEmpty || !mounted) return;
+      final before = _photos[key]?.length ?? 0;
+      final have = await _sigsExcept(add);
+      setState(() => (_photos[key] ??= []).addAll(add));
+      _changed();
+      await _copyToFolder(add, have, base, before + 1);
+    } catch (e) {
+      _msg('사진 선택 오류: $e');
+    }
+  }
+
+  // 지금 칸들에 들어 있는 사진들의 지문 (새로 고른 것 빼고) — 이미 폴더에 복사된 사진은 또 복사 안 하려고
+  Future<Set<String>> _sigsExcept(List<String> add) async {
+    final out = <String>{};
+    for (final l in _photos.values) {
+      for (final p in l) {
+        if (add.contains(p)) continue;
+        final g = await _sig(p);
+        if (g.isNotEmpty) out.add(g);
+      }
+    }
+    return out;
+  }
+
+  // 갤러리에서 고른 사진을 국소명 폴더(DCIM/F2실사/<국소명>/)에 한 장 더 저장 (원본은 그대로)
+  Future<void> _copyToFolder(List<String> add, Set<String> have, String baseName, int firstNo) async {
+    final station = _photoStation;
+    var no = firstNo, copied = 0, skipped = 0, failed = 0;
+    for (final p in add) {
+      final n = no++;
+      final g = await _sig(p);
+      if (g.isNotEmpty && !have.add(g)) {
+        skipped++; // 이미 다른 칸에 넣어서 폴더에 있는 사진
+        continue;
+      }
+      final err = await SurveyPhotoService.copyToAlbum(
+          path: p, station: station, baseName: baseName, number: n, folder: _album);
+      if (err == null) {
+        copied++;
+      } else {
+        failed++;
+      }
+    }
+    final folder = SurveyPhotoService.safeName(station);
+    _msg(failed > 0
+        ? '국소명 폴더 복사 $copied장 · 실패 $failed장 (사진은 앱에 들어갔어요)'
+        : copied > 0
+            ? '갤러리 $_album/$folder 폴더에 $copied장 복사했어요${skipped > 0 ? ' (이미 있는 $skipped장 제외)' : ''}'
+            : '이미 국소명 폴더에 있는 사진이에요');
+  }
+
+  // ---------------- 갤러리 중복 확인 ----------------
+  // 고른 사진이 이미 이 칸이나 다른 칸에 있으면 알려주고, 그래도 넣을지 물어봄
+  //  같은 사진 판단: 파일 크기 + 앞·뒤 일부 내용 (또는 같은 원래 파일 이름)
+  final Map<String, String> _sigCache = {};
+
+  Future<String> _sig(String path) async {
+    final hit = _sigCache[path];
+    if (hit != null) return hit;
+    var out = '';
+    try {
+      final f = File(path);
+      final len = await f.length();
+      final raf = await f.open();
+      const n = 16384;
+      final head = await raf.read(len < n ? len : n);
+      var tail = <int>[];
+      if (len > n * 2) {
+        await raf.setPosition(len - n);
+        tail = await raf.read(n);
+      }
+      await raf.close();
+      var h = 0x811c9dc5;
+      for (final b in [...head, ...tail]) {
+        h ^= b;
+        h = (h * 0x01000193) & 0xffffffff;
+      }
+      out = '$len-$h';
+    } catch (_) {}
+    _sigCache[path] = out;
+    return out;
+  }
+
+  String _origName(String path) {
+    var n = path.split('/').last;
+    if (n.startsWith('gallery_')) n = n.substring(8);
+    return n.replaceAll(RegExp(r'_\d{13}(?=\.[^.]+$)'), '');
+  }
+
+  /// 고른 사진 중 이미 있는 것 확인 → 넣을 사진 목록 (null = 취소)
+  Future<List<String>?> _checkDuplicates(String key, List<String> picked) async {
+    final dupAt = <String, String>{};
+    final existing = <(String, String)>[for (final e in _photos.entries) for (final p in e.value) (e.key, p)];
+    for (final p in picked) {
+      final sig = await _sig(p), name = _origName(p);
+      for (final ex in existing) {
+        if (ex.$2 == p) continue;
+        if ((sig.isNotEmpty && sig == await _sig(ex.$2)) || name == _origName(ex.$2)) {
+          dupAt[p] = ex.$1;
+          break;
+        }
+      }
+    }
+    if (dupAt.isEmpty || !mounted) return picked;
+    final count = <String, int>{};
+    for (final k in dupAt.values) {
+      count[k] = (count[k] ?? 0) + 1;
+    }
+    final lines = [
+      for (final e in count.entries) '• ${e.key == key ? '이 칸 (${_slotName(key)})' : _slotName(e.key)} : ${e.value}장',
+    ];
+    final fresh = picked.where((p) => !dupAt.containsKey(p)).toList();
+    final c = await showDialog<String>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('이미 넣은 사진 ${dupAt.length}장이 있어요'),
+        content: Text('고른 ${picked.length}장 중 ${dupAt.length}장은 이미 아래 칸에 들어 있어요.\n\n${lines.join('\n')}\n\n그래도 추가할까요?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, 'cancel'), child: const Text('취소')),
+          TextButton(onPressed: () => Navigator.pop(c, 'all'), child: const Text('그래도 모두 추가')),
+          if (fresh.isNotEmpty)
+            ElevatedButton(onPressed: () => Navigator.pop(c, 'fresh'), child: Text('겹치는 것 빼고 ${fresh.length}장 추가')),
+        ],
+      ),
+    );
+    final add = c == 'all' ? picked : (c == 'fresh' ? fresh : <String>[]);
+    for (final p in picked.where((x) => !add.contains(x))) {
+      try {
+        await File(p).delete();
+      } catch (_) {}
+    }
+    return c == null || c == 'cancel' ? null : add;
+  }
+
+  // 뺀 사진이 갤러리에서 옮겨 온 원본이고, 다른 칸에도 없으면 원래 폴더(카메라 등)로 되돌림
+  Future<void> _restoreIfUnused(String removed) async {
+    final id = GalleryMoveStore.idOf(removed);
+    if (id == null) return;
+    for (final l in _photos.values) {
+      for (final p in l) {
+        if (GalleryMoveStore.idOf(p) == id) return; // 다른 칸에서 아직 쓰는 사진
+      }
+    }
+    final msg = await GalleryMoveStore.restore(removed);
+    if (msg != null) _msg(msg);
   }
 
   // 작은 사진을 누르면 크게 보기 (좌우로 넘기기 · 확대 · 빼기) — 개통과 같은 화면
@@ -764,10 +1172,13 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
       photos: list,
       start: idx,
       title: title,
-      removeMessage: '이 칸의 사진 목록에서 빠지고, 밴드에도 안 올라가요.\n(휴대폰 갤러리에 저장된 사진은 그대로예요)',
+      removeMessage: '이 칸의 사진 목록에서 빠지고, 밴드에도 안 올라가요.\n'
+          '(갤러리에서 가져와 국소 폴더로 옮긴 사진은 원래 폴더로 되돌려요)',
       onRemove: (i) {
+        final p = list[i];
         setState(() => list.removeAt(i));
         _changed();
+        _restoreIfUnused(p);
       },
     );
   }
@@ -909,6 +1320,21 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
     return out;
   }
 
+  /// 사진마다 속한 묶음 이름 (allPhotoPaths 와 같은 순서) — 밴드에 묶음마다 제목 띠를 끼우는 데 씀
+  ///   예: 정류기 / IPD / IPD > Fuse1 / 축전지1 (리모트·일반·집·중·통은 '사진')
+  List<String> allPhotoGroups() {
+    final out = <String>[];
+    for (final inst in _allInstances()) {
+      for (int r = 0; r < inst.def.rows.length; r++) {
+        final n = _photos[_pKey(inst.path, r)]?.length ?? 0;
+        for (int i = 0; i < n; i++) {
+          out.add(_tpl.flat ? '사진' : inst.display);
+        }
+      }
+    }
+    return out;
+  }
+
   Future<void> _goPreview() async {
     await _saveDraft();
     if (!mounted) return;
@@ -919,10 +1345,27 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
           station: widget.station,
           body: buildBody(),
           photos: allPhotoPaths(),
+          photoGroups: allPhotoGroups(),
           draftId: _draftId,
           onCompleted: () {
             _discarded = true;
             _saveTimer?.cancel();
+          },
+          onUndoCompleted: () {
+            _discarded = false;
+            _saveDraft();
+          },
+          // 미리보기에서 뺀 사진은 입력 화면 목록에서도 빼고, 갤러리에서 옮겨 온 원본은 원래 폴더로
+          onRemovePhoto: (path) {
+            if (mounted) {
+              setState(() {
+                for (final l in _photos.values) {
+                  l.remove(path);
+                }
+              });
+            }
+            _changed();
+            _restoreIfUnused(path);
           },
         ),
       ),
@@ -984,11 +1427,9 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
               Text(_shortStation(widget.station), style: const TextStyle(fontSize: 17)),
               Text(
                   '${_tpl.name}${widget.floor.isNotEmpty ? ' · ${widget.floor}층' : ''}',
-                  style: const TextStyle(fontSize: 12, color: Colors.white70)),
+                  style: const TextStyle(fontSize: 12, color: Color(0xFF6B7083))),
             ],
           ),
-          backgroundColor: Colors.indigo,
-          foregroundColor: Colors.white,
           actions: [
             TextButton(
               onPressed: () async {
@@ -999,7 +1440,7 @@ class _SurveyFormScreenState extends State<SurveyFormScreen> {
                       const SnackBar(content: Text('임시저장되었습니다.')));
                 }
               },
-              child: const Text('임시저장', style: TextStyle(color: Colors.white)),
+              child: const Text('임시저장'),
             ),
           ],
         ),
@@ -1479,10 +1920,12 @@ class SurveyPreviewScreen extends StatefulWidget {
   final List<String> photos;
   final String draftId;
   final VoidCallback? onCompleted;
+  final VoidCallback? onUndoCompleted; // 완료 처리 뒤 [못 올림] → 임시저장으로 되돌리기
   final String kind; // 실사 / 개통
   final List<String>? photoLabels; // 사진마다 위쪽에 새길 글자 (photos 와 같은 순서, 없으면 안 새김)
   final void Function(String path)? onRemovePhoto; // 미리보기에서 사진을 뺐을 때 (입력 화면 목록에서도 빼기)
   final List<String>? photoNotes; // 사진마다 표시 (예: '광함체에도 있음', '중복') — 없으면 표시 안 함
+  final List<String>? photoGroups; // 사진마다 묶음 이름 (실사) — 있으면 밴드에 묶음마다 제목 띠 사진을 끼움
 
   const SurveyPreviewScreen({
     super.key,
@@ -1491,17 +1934,39 @@ class SurveyPreviewScreen extends StatefulWidget {
     required this.photos,
     required this.draftId,
     this.onCompleted,
+    this.onUndoCompleted,
     this.kind = '실사',
     this.photoLabels,
     this.onRemovePhoto,
     this.photoNotes,
+    this.photoGroups,
   });
 
   @override
   State<SurveyPreviewScreen> createState() => _SurveyPreviewScreenState();
 }
 
-class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
+class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> with WidgetsBindingObserver {
+  // '완료 처리했어요' 창: 밴드를 연 뒤 10분이 지나 앱으로 돌아오면 창 없이 처음 화면으로
+  static const _doneAskLimit = Duration(minutes: 10);
+  DateTime? _bandOpenedAt;
+  BuildContext? _doneDlgCtx;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed) return;
+    final at = _bandOpenedAt, c = _doneDlgCtx;
+    if (at == null || c == null) return;
+    if (DateTime.now().difference(at) >= _doneAskLimit && c.mounted) {
+      Navigator.pop(c, false); // [확인] 과 같음 → 처음 화면으로
+    }
+  }
   late final TextEditingController _bodyCtrl =
       TextEditingController(text: widget.body);
   // 첨부 사진 (미리보기에서 뺄 수 있음)
@@ -1514,6 +1979,78 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
     for (var i = 0; i < widget.photos.length; i++)
       (widget.photoNotes != null && i < widget.photoNotes!.length) ? widget.photoNotes![i] : '',
   ];
+  late final List<String> _groups = [
+    for (var i = 0; i < widget.photos.length; i++)
+      (widget.photoGroups != null && i < widget.photoGroups!.length) ? widget.photoGroups![i] : '',
+  ];
+
+  // ---------------- 밴드 사진 묶음 제목 띠 (2026-12-01) ----------------
+  // 밴드는 사진 사이에 글을 넣을 수 없어서, 묶음 맨 앞에 가늘고 긴 '제목 띠' 사진을 한 장 끼움
+  //  검은 바탕 · 위 작은 회색 '실사 사진 · 6장' · 아래 굵은 흰 글자 '정류기' (1080×240, 화면을 많이 차지하지 않게)
+  int get _groupCount {
+    var n = 0;
+    String? prev;
+    for (final g in _groups) {
+      if (g.isNotEmpty && g != prev) n++;
+      prev = g;
+    }
+    return n;
+  }
+
+  Future<String> _makeGroupCard(String title, int count, int no) async {
+    const w = 1080.0, h = 240.0;
+    final rec = ui.PictureRecorder();
+    final cv = Canvas(rec);
+    cv.drawRect(const Rect.fromLTWH(0, 0, w, h), Paint()..color = const Color(0xFF111111));
+    cv.drawRect(const Rect.fromLTWH(0, 0, 14, h), Paint()..color = const Color(0xFF3F51B5));
+    final small = TextPainter(
+      text: TextSpan(
+          text: '${widget.kind} 사진 · $count장',
+          style: const TextStyle(color: Color(0xFFAAAAAA), fontSize: 40)),
+      textDirection: ui.TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: w - 110);
+    final big = TextPainter(
+      text: TextSpan(
+          text: title,
+          style: const TextStyle(color: Colors.white, fontSize: 66, fontWeight: FontWeight.bold)),
+      textDirection: ui.TextDirection.ltr,
+      maxLines: 1,
+      ellipsis: '…',
+    )..layout(maxWidth: w - 110);
+    final top = (h - small.height - 10 - big.height) / 2;
+    small.paint(cv, Offset(60, top));
+    big.paint(cv, Offset(60, top + small.height + 10));
+    final img = await rec.endRecording().toImage(w.toInt(), h.toInt());
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    final dir = await getTemporaryDirectory();
+    final f = File('${dir.path}/band_card_${DateTime.now().millisecondsSinceEpoch}_$no.png');
+    await f.writeAsBytes(data!.buffer.asUint8List(), flush: true);
+    return f.path;
+  }
+
+  /// 밴드에 넘길 사진 목록 (묶음이 바뀔 때마다 제목 띠를 앞에 끼움)
+  Future<List<Map<String, String>>> _bandItems() async {
+    final out = <Map<String, String>>[];
+    String? prev;
+    var no = 0;
+    for (var i = 0; i < _photos.length; i++) {
+      final g = _groups[i];
+      if (g.isNotEmpty && g != prev) {
+        var cnt = 0;
+        for (var j = i; j < _photos.length && _groups[j] == g; j++) {
+          cnt++;
+        }
+        try {
+          out.add({'path': await _makeGroupCard(g, cnt, ++no), 'label': ''});
+        } catch (_) {} // 띠를 못 만들면 사진만
+      }
+      prev = g;
+      out.add({'path': _photos[i], 'label': _labels[i]});
+    }
+    return out;
+  }
 
   /// 첨부 사진 크게 보기 (좌우로 넘기기 · 빼기)
   Future<void> _openViewer(int start) async {
@@ -1530,6 +2067,7 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
           _photos.removeAt(i);
           _labels.removeAt(i);
           _notes.removeAt(i);
+          _groups.removeAt(i);
         });
         widget.onRemovePhoto?.call(path);
       },
@@ -1539,6 +2077,7 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _bodyCtrl.dispose();
     super.dispose();
   }
@@ -1555,7 +2094,7 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
         title: const Text('밴드에 올리기'),
         content: Text('본문이 복사되었습니다.\n\n'
             '1. 밴드 앱이 바로 열립니다.\n'
-            '2. 올릴 밴드를 고르면 사진 ${_photos.length}장과 본문이 들어갑니다.\n'
+            '2. 올릴 밴드를 고르면 사진 ${_photos.length}장${_groupCount > 0 ? '(+ 묶음 제목 띠 $_groupCount장)' : ''}과 본문이 들어갑니다.\n'
             '3. 본문이 비어 있으면 입력칸을 길게 눌러 [붙여넣기] 하세요.'),
         actions: [
           TextButton(
@@ -1569,6 +2108,9 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
     );
     if (go != true) return;
 
+    // 묶음마다 제목 띠를 끼운 사진 목록 (실사)
+    final items = await _bandItems();
+
     // 1) 밴드 앱으로 바로 열기
     String status;
     try {
@@ -1576,13 +2118,7 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
             'shareToBand',
             {
               // label 이 비어 있으면 사진에 글자를 새기지 않고 원본 그대로 전달
-              'items': [
-                for (var i = 0; i < _photos.length; i++)
-                  {
-                    'path': _photos[i],
-                    'label': _labels[i],
-                  }
-              ],
+              'items': items,
               'text': text,
             },
           ) ??
@@ -1619,7 +2155,7 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
         await Share.share(text);
       } else {
         await Share.shareXFiles(
-          _photos.map((p) => XFile(p)).toList(),
+          items.map((m) => XFile(m['path']!)).toList(),
           text: text,
         );
       }
@@ -1634,27 +2170,43 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
     _askCompleted();
   }
 
+  // 밴드는 글이 올라갔는지 앱에 알려주지 않음 → 밴드를 연 순간 바로 완료 처리
+  //   (밴드에 올린 뒤 앱으로 안 돌아오거나 화면을 닫아도 완료로 남음)
+  //   못 올렸으면 돌아와서 [못 올림] → 임시저장으로 되돌림
   Future<void> _askCompleted() async {
-    final done = await showDialog<bool>(
-      context: context,
-      builder: (c) => AlertDialog(
-        title: const Text('밴드 등록을 마쳤나요?'),
-        content: Text(
-            '밴드에 다 올렸으면 이 ${widget.kind}을(를) 완료 처리하고 임시저장을 지웁니다.\n아직이면 [나중에]를 누르세요 (임시저장 유지).'),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(c, false),
-              child: const Text('나중에')),
-          ElevatedButton(
-              onPressed: () => Navigator.pop(c, true),
-              child: const Text('완료 (임시저장 삭제)')),
-        ],
-      ),
-    );
-    if (done != true) return;
+    _bandOpenedAt = DateTime.now();
     widget.onCompleted?.call();
     await SurveyDraftStore.remove(widget.draftId);
     if (!mounted) return;
+    final undo = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (c) {
+        _doneDlgCtx = c;
+        return AlertDialog(
+        title: Text('${widget.kind} 완료 처리했어요'),
+        content: const Text('밴드를 열면서 완료로 저장했습니다.\n'
+            '밴드에 못 올렸거나 취소했으면 [못 올림]을 누르세요. 임시저장으로 되돌려 다시 올릴 수 있어요.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('못 올림 (되돌리기)')),
+          ElevatedButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('확인')),
+        ],
+      );
+      },
+    );
+    _doneDlgCtx = null;
+    _bandOpenedAt = null;
+    if (!mounted) return;
+    if (undo == true) {
+      widget.onUndoCompleted?.call();
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('임시저장으로 되돌렸어요. 다시 올릴 수 있어요.')));
+      return;
+    }
     ScaffoldMessenger.of(context)
         .showSnackBar(SnackBar(content: Text('${widget.kind} 완료!')));
     Navigator.popUntil(context, (route) => route.isFirst);
@@ -1665,8 +2217,6 @@ class _SurveyPreviewScreenState extends State<SurveyPreviewScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text('밴드 본문 미리보기'),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
         actions: [
           IconButton(
             tooltip: '본문 복사',

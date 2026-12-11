@@ -16,11 +16,19 @@
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES"/>
     <uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED"/>
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32"/>
+    <!-- [개통·실사] 매번 묻지 않게: 사용자가 설정의 '미디어 관리 앱'에서 허용하면 사진 옮길 때 확인창 없음 (안드로이드 12 이상) -->
+    <uses-permission android:name="android.permission.MANAGE_MEDIA" tools:ignore="ProtectedPermissions"/>
+    <!-- [개통·실사] 매번 묻지 않게가 실제로 되려면 안드로이드가 이 권한도 요구함 (없으면 옮길 때마다 수정 허용 창) — 사진 위치는 쓰지 않음 -->
+    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION"/>
     <!-- 사진 부품(photo_manager)이 넣을 수 있는 다른 권한은 빼기 (Play 정책: 필요한 것만) -->
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" tools:node="remove"/>
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" tools:node="remove"/>
-    <uses-permission android:name="android.permission.ACCESS_MEDIA_LOCATION" tools:node="remove"/>
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" tools:node="remove"/>
+
+    <!-- [다이어리] 내 일정 알림: 알림 표시, 정해진 시각에 울리기, 폰을 켠 뒤 다시 걸기 -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM"/>
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 
     <queries>
         <!-- [실사] 밴드 앱 바로 열기 -->
@@ -73,6 +81,40 @@
             </intent-filter>
         </activity>
         
+        <!-- [다이어리 위젯] 바탕화면 위 작은 창 (위젯에서 날짜를 누르면 열림) -->
+        <activity
+            android:name=".DiaryPopupActivity"
+            android:exported="false"
+            android:theme="@style/DiaryPopupTheme"
+            android:taskAffinity="com.f2telecom.f2_telecom.diarypopup"
+            android:excludeFromRecents="true"
+            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|locale|layoutDirection|fontScale|screenLayout|density|uiMode"
+            android:hardwareAccelerated="true"
+            android:windowSoftInputMode="adjustResize" />
+
+        <!-- [다이어리] 내 일정 알림 -->
+        <receiver
+            android:name=".DiaryAlarmReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- [다이어리 위젯] 홈 화면 위젯 -->
+        <receiver
+            android:name=".DiaryWidgetProvider"
+            android:exported="true"
+            android:label="F2 다이어리">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/diary_widget_info" />
+        </receiver>
+
         <!-- [실사] 밴드로 사진 넘길 때 사용 -->
         <provider
             android:name="androidx.core.content.FileProvider"

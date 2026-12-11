@@ -123,13 +123,10 @@ class _DuProcessScreenState extends State<DuProcessScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text("DU 진행"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
       ),
       floatingActionButton: _canEdit
           ? FloatingActionButton(
-              backgroundColor: Colors.indigo,
-              child: const Icon(Icons.add, color: Colors.white),
+              child: const Icon(Icons.add),
               onPressed: () async {
                 await Navigator.push(
                   context,
@@ -425,14 +422,12 @@ class _DuDetailScreenState extends State<DuDetailScreen> {
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.item == null ? "항목 추가" : "상세 정보"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
         actions: [
           if (widget.canEdit)
             TextButton(
               onPressed: _saveData,
               child: const Text("저장",
-                  style: TextStyle(color: Colors.white, fontSize: 16)),
+                  style: TextStyle(fontSize: 16)),
             ),
         ],
       ),

@@ -120,8 +120,6 @@ class SuggestionListScreen extends StatelessWidget {
     return Scaffold(
       appBar: AppBar(
         title: const Text("건의사항함"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
       ),
       body: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance

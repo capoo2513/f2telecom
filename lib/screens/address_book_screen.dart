@@ -246,9 +246,7 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-          title: const Text('주소록'),
-          backgroundColor: Colors.indigo,
-          foregroundColor: Colors.white),
+          title: const Text('주소록')),
       floatingActionButton: _isAdmin
           ? null
           : Column(
@@ -267,7 +265,6 @@ class _AddressBookScreenState extends State<AddressBookScreen> {
                   ),
                 FloatingActionButton(
                   mini: true,
-                  backgroundColor: Colors.indigo,
                   child: Icon(_isFabExpanded ? Icons.close : Icons.feedback),
                   onPressed: () =>
                       setState(() => _isFabExpanded = !_isFabExpanded),

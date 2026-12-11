@@ -88,6 +88,7 @@ class SurveyTemplate {
   final List<CheckDef> checks;
   final bool flat; // true: 밴드 본문을 [리모트 실사] 형식으로 이어서 작성
   final String? desc; // 구분 선택 화면 안내 문구 (없으면 항목 이름 나열)
+  final bool autoName; // 국소명 자동완성 (통합국 목록) — 리모트·일반은 직접 입력
 
   const SurveyTemplate({
     required this.id,
@@ -99,6 +100,7 @@ class SurveyTemplate {
     this.checks = const [],
     this.flat = false,
     this.desc,
+    this.autoName = true,
   });
 
   /// 화면 위쪽/임시저장 목록 표시 (예: 랙증설 상면실사 · 4G, 리모트 실사)
@@ -148,6 +150,7 @@ const _qty = FieldDef('수량', type: FieldType.number, suffix: ' EA');
 const _type = FieldDef('타입');
 const _load = FieldDef('부하량', type: FieldType.number, suffix: 'A');
 const _modules = FieldDef('모듈수량', type: FieldType.number, suffix: ' EA');
+const _moduleCap = FieldDef('모듈용량', type: FieldType.number, suffix: 'A'); // 2026-12-01 추가
 const _breaker = FieldDef('차단기용량', type: FieldType.number, suffix: 'A');
 const _batteryQty = FieldDef('축전지 수량', type: FieldType.number, suffix: '조');
 
@@ -237,7 +240,7 @@ const _rectifier4G = SectionDef(
       FieldDef('정류기 모델', type: FieldType.choice, options: _models4G),
     ]),
     RowDef(fields: [_load]),
-    RowDef(fields: [_modules]),
+    RowDef(fields: [_moduleCap, _modules]), // 모듈용량 100A · 모듈수량 9 EA
   ],
   children: [_battery4G],
 );
@@ -297,7 +300,7 @@ const _rectifierRows5G = [
     FieldDef('정류기 모델', type: FieldType.choice, options: _models5G),
   ]),
   RowDef(fields: [_load]),
-  RowDef(fields: [_modules]),
+  RowDef(fields: [_moduleCap, _modules]), // 모듈용량 100A · 모듈수량 9 EA
   RowDef(photo: '정류기 메인차단기 용량', fields: [_breaker]),
 ];
 
@@ -423,9 +426,34 @@ const tplRemote = SurveyTemplate(
   title: '리모트 실사',
   tech: '리모트',
   flat: true,
+  autoName: false, // 국소명 직접 입력
   desc: '형태 · 출입방법 · 전화번호 · 기타 · 사진',
   sections: [
     SectionDef(id: 'remote', title: '리모트', noHeader: true, rows: [
+      RowDef(fields: [
+        FieldDef('형태', type: FieldType.choiceEtc, options: ['옥상', '옥탑', '기타']),
+      ]),
+      RowDef(fields: [
+        FieldDef('출입방법', type: FieldType.chipMemo, options: ['상시가능']),
+      ]),
+      RowDef(fields: [FieldDef('전화번호', type: FieldType.phone)]),
+      // 사진은 기타에만 (밴드에 한번에 올라감)
+      RowDef(photo: '사진', fields: [FieldDef('기타', type: FieldType.memo)]),
+    ]),
+  ],
+);
+
+// 일반 실사 (2026-11-06): 리모트 실사와 같은 항목·본문, 국소명 직접 입력
+const tplGeneral = SurveyTemplate(
+  id: 'general',
+  place: '일반',
+  title: '일반 실사',
+  tech: '일반',
+  flat: true,
+  autoName: false, // 국소명 직접 입력
+  desc: '형태 · 출입방법 · 전화번호 · 기타 · 사진',
+  sections: [
+    SectionDef(id: 'general', title: '일반', noHeader: true, rows: [
       RowDef(fields: [
         FieldDef('형태', type: FieldType.choiceEtc, options: ['옥상', '옥탑', '기타']),
       ]),
@@ -446,6 +474,7 @@ const List<SurveyTemplate> kSurveyTemplates = [
   tplPower5G,
   tplJjt,
   tplRemote,
+  tplGeneral,
 ];
 
 /// 전화번호 자동 '-' : 010-1234-5678 / 02-1234-5678 / 031-123-4567 / 1588-1234

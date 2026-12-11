@@ -1,0 +1,40 @@
+﻿[일정 바뀐 시각 남기기 - 앱 사용량 줄이기]  2026-11-17
+
+※ 적용 전에 시험팀 일정 엑셀을 한 번 복사해서 백업해 두세요.
+
+[왜 필요한가]
+- 앱(다이어리·위젯)이 일정을 매번 통째로 받지 않고, '마지막으로 받은 뒤에 바뀐 날짜'만 받게 하려면
+  엑셀이 일정을 올릴 때 날짜마다 '바뀐 시각'을 같이 남겨야 합니다.
+- 적용 전에도 앱은 동작합니다 (앞으로 2주 치를 다시 받는 예전 방식). 적용하면 그때부터 바뀐 날짜만 받습니다.
+
+1. mod_CalendarSyncAll 교체
+   - Alt+F11 → 왼쪽 모듈 목록의 mod_CalendarSyncAll 우클릭 → [mod_CalendarSyncAll 제거] → 내보내기 묻는 창은 [아니요]
+   - 왼쪽 VBAProject 우클릭 → [파일 가져오기] → 이 폴더의 새 mod_CalendarSyncAll.bas
+
+2. UploadDateToFirebase 의 한 줄 바꾸기 (FirebaseModule / Module2)
+   - Ctrl+F 로 Sub UploadDateToFirebase 를 찾고, 그 안의 맨 아래쪽 finalJSON = 로 시작하는 줄을 찾기
+   - 지금 줄:
+    finalJSON = "{""fields"": {""dateID"": { ""stringValue"": """ & Format(targetDate, "yyyy-mm-dd") & """ },""items"": { ""arrayValue"": { ""values"": [" & jsonItems & "] }}}}"
+   - 아래 줄로 통째로 바꾸기 (복사해서 붙여넣기):
+    finalJSON = "{""fields"": {""dateID"": { ""stringValue"": """ & Format(targetDate, "yyyy-mm-dd") & """ },""items"": { ""arrayValue"": { ""values"": [" & jsonItems & "] }},""updatedAt"": { ""timestampValue"": """ & ExcelNowUtc() & """ },""updatedBy"": { ""stringValue"": ""excel"" }}}"
+
+3. 모든데이터_보내기 에서 한 줄 지우기
+   - 지금:
+        Call SyncCalendarData       ' 달력 데이터
+        Call 공휴일_자동업로드
+        Call 일정_바뀐날짜_업로드
+   - Call SyncCalendarData 줄을 지우기 (또는 맨 앞에 ' 를 붙여 꺼 두기)
+     → 지금까지는 저장할 때마다 달력에 보이는 달 30일을 전부 다시 올렸는데,
+       이제는 일정_바뀐날짜_업로드 가 바뀐 날짜만 올립니다 (달력에 보이는 달 포함)
+
+4. 저장 (Ctrl+S)
+
+[확인]
+- 달력이나 일정 시트에서 일정 하나를 고치고 저장 → Firebase 콘솔 CalendarData/그 날짜 문서에
+  updatedAt(시각), updatedBy: "excel" 이 생기면 성공
+- 앱 쪽: 그다음 확인 때부터 바뀐 날짜만 받아 감
+
+[참고]
+- 달력 시트에서 고치면 지금처럼 바로 올라가고(바뀐 시각 포함), 저장할 때 한 번 더 올라갑니다 (같은 내용, 문제없음)
+- Alt+F8 → 일정_전체_업로드 는 내용 있는 날짜를 모두 다시 올립니다. 평소에는 쓸 필요 없습니다.
+- PC 시계가 크게 틀리면(30분 이상) 앱이 바뀐 내용을 늦게 받을 수 있습니다 (일주일에 한 번은 전체를 다시 받아 맞춤)

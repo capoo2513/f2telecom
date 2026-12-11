@@ -106,8 +106,6 @@ class _SystemConfigScreenState extends State<SystemConfigScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text("시스템 관리"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
       ),
       body: _isLoading
           ? const Center(child: CircularProgressIndicator())

@@ -10,7 +10,9 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 class ScheduleScreen extends StatefulWidget {
-  const ScheduleScreen({super.key});
+  /// 처음 보여 줄 날짜 (다이어리에서 '일정 메뉴에서 수정'으로 들어올 때)
+  final DateTime? initialDate;
+  const ScheduleScreen({super.key, this.initialDate});
 
   @override
   State<ScheduleScreen> createState() => _ScheduleScreenState();
@@ -34,6 +36,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   @override
   void initState() {
     super.initState();
+    if (widget.initialDate != null) _selectedDate = widget.initialDate!;
     _initScheduleList();
     _checkUserScore();
   }
@@ -153,9 +156,9 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         isLocked = true;
       }
     } else if (_myScore == 2) {
-      // 조회(2점): 지난 2주(14일 전) ~ 오늘부터 2주(14일)까지
-      DateTime limit2Weeks = today.add(const Duration(days: _twoWeekDays - 1));
-      DateTime past2Weeks = today.subtract(const Duration(days: _twoWeekDays));
+      // 조회(2점): 이전 1개월 ~ 이후 1개월 (2026-11-16: 14일 → 1개월)
+      DateTime limit2Weeks = DateTime(today.year, today.month + 1, today.day);
+      DateTime past2Weeks = DateTime(today.year, today.month - 1, today.day);
       if (current.isAfter(limit2Weeks) || current.isBefore(past2Weeks)) {
         isLocked = true;
       }
@@ -221,7 +224,13 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
       await FirebaseFirestore.instance
           .collection('CalendarData')
           .doc(_dateId)
-          .set({'dateID': _dateId, 'items': _scheduleItems});
+          .set({
+            'dateID': _dateId,
+            'items': _scheduleItems,
+            // [다이어리] 바뀐 시각: 다른 사람 폰이 바뀐 날짜만 받아 가게 함
+            'updatedAt': FieldValue.serverTimestamp(),
+            'updatedBy': 'app',
+          });
       if (mounted)
         ScaffoldMessenger.of(context)
             .showSnackBar(const SnackBar(content: Text("저장되었습니다.")));
@@ -601,7 +610,12 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
       await FirebaseFirestore.instance
           .collection('CalendarData')
           .doc(targetId)
-          .set({'dateID': targetId, 'items': targetList});
+          .set({
+            'dateID': targetId,
+            'items': targetList,
+            'updatedAt': FieldValue.serverTimestamp(), // [다이어리] 바뀐 시각
+            'updatedBy': 'app',
+          });
 
       setState(() {
         _scheduleItems[srcIndex] = {
@@ -659,14 +673,12 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     return Scaffold(
       appBar: AppBar(
         title: const Text("팀 일정 관리"),
-        backgroundColor: Colors.indigo,
-        foregroundColor: Colors.white,
         actions: [
           if (_canEdit)
             TextButton(
                 onPressed: _isSaving ? null : _saveData,
                 child: const Text("저장",
-                    style: TextStyle(color: Colors.white, fontSize: 16))),
+                    style: TextStyle(fontSize: 16))),
         ],
       ),
       body: Stack(

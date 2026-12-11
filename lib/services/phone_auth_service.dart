@@ -17,7 +17,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 class PhoneAuthService {
   static const _kLoggedIn = 'is_logged_in';
   static const _kLastLogin = 'last_login_date';
-  static const int sessionHours = 72;
+  static const int sessionHours = 120; // 5일 (2026-11-16: 3일 → 5일)
 
   static final _db = FirebaseFirestore.instance;
   static final _localAuth = LocalAuthentication();
@@ -286,6 +286,7 @@ class PhoneAuthService {
   static Future<bool> isSessionValid() async {
     if (FirebaseAuth.instance.currentUser == null) return false;
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload(); // 위젯 창에서 갱신한 접속 시각도 반영
     if (!(prefs.getBool(_kLoggedIn) ?? false)) return false;
     final last = DateTime.tryParse(prefs.getString(_kLastLogin) ?? '');
     if (last == null) return false;

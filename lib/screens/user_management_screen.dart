@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:intl/intl.dart';
 import '../services/phone_auth_service.dart';
+import '../diary/diary_models.dart';
 
 class UserManagementScreen extends StatefulWidget {
   const UserManagementScreen({super.key});
@@ -83,6 +84,193 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
         );
       }
     }
+  }
+
+  // [다이어리] 일정 담당 표기: 엑셀 일정의 담당 칸에 이 글자가 있으면 그 사람의 '팀' 일정
+  void _editSchedKeys(BuildContext context, String docId, String name,
+      String keys, bool seeAll) {
+    final given = name.trim().length >= 3 ? name.trim().substring(1) : name.trim();
+    final ctrl = TextEditingController(
+        text: keys.trim().isEmpty ? '${name.trim()}, $given' : keys);
+    bool allMine = seeAll;
+    showDialog(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSt) => AlertDialog(
+          title: Text("$name 일정 담당 표기"),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text("엑셀 일정의 담당 칸에 아래 글자가 있으면 이 사람의 다이어리에 '팀' 색으로 표시됩니다. 쉼표로 구분해서 적어 주세요.",
+                  style: TextStyle(fontSize: 12, color: Colors.grey)),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                decoration: const InputDecoration(
+                    labelText: "표기 (이름, 팀)",
+                    hintText: "조성훈, 성훈, F2",
+                    border: OutlineInputBorder()),
+              ),
+              const SizedBox(height: 4),
+              const Text("'전원' 은 적지 않아도 모두에게 해당됩니다.",
+                  style: TextStyle(fontSize: 12, color: Colors.blue)),
+              CheckboxListTile(
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                value: allMine,
+                onChanged: (v) => setSt(() => allMine = v ?? false),
+                title: const Text("모든 일정 보기 (관리자)", style: TextStyle(fontSize: 14)),
+                subtitle: const Text("담당이 누구든, 빈 줄 아래 일정까지 다이어리에 모두 보임",
+                    style: TextStyle(fontSize: 12)),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(ctx), child: const Text("취소")),
+            ElevatedButton(
+              onPressed: () async {
+                try {
+                  await FirebaseFirestore.instance
+                      .collection('users')
+                      .doc(docId)
+                      .update({
+                    'sched_keys': ctrl.text.trim(),
+                    'sched_all': allMine,
+                  });
+                  // 이 사람의 표기를 '다이어리 표시 이름' 목록에도 추가
+                  await _addKnownKeys(TeamRule.parseKeys(ctrl.text));
+                } catch (e) {
+                  if (!ctx.mounted) return;
+                  ScaffoldMessenger.of(context)
+                      .showSnackBar(SnackBar(content: Text("저장 실패: $e")));
+                  return;
+                }
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(content: Text("'$name' 님 일정 담당 표기를 저장했습니다.")));
+              },
+              child: const Text("저장"),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // [다이어리] 일반 사용자 다이어리에 보일 담당 표기 목록 (diary_meta/keys)
+  static final _keysRef = FirebaseFirestore.instance.collection('diary_meta').doc('keys');
+
+  Future<List<String>> _loadKnownKeys() async {
+    try {
+      final d = await _keysRef.get();
+      final list = d.data()?['keys'];
+      if (list is List && list.isNotEmpty) return list.map((e) => e.toString()).toList();
+    } catch (_) {}
+    return List<String>.from(kDefaultKnownKeys);
+  }
+
+  Future<void> _addKnownKeys(List<String> add) async {
+    if (add.isEmpty) return;
+    final cur = await _loadKnownKeys();
+    for (final k in add) {
+      if (!cur.contains(k)) cur.add(k);
+    }
+    await _keysRef.set({'keys': cur, 'updatedAt': FieldValue.serverTimestamp()});
+  }
+
+  void _editKnownKeys(BuildContext context) async {
+    final cur = await _loadKnownKeys();
+    if (!context.mounted) return;
+    final ctrl = TextEditingController(text: cur.join(', '));
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("다이어리 표시 이름"),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+                "엑셀 일정의 담당 칸에 아래 글자 중 하나가 있는 일정만 일반 사용자의 다이어리에 보입니다. (관리자는 모두 보임) 쉼표로 구분해서 적어 주세요.",
+                style: TextStyle(fontSize: 12, color: Colors.grey)),
+            const SizedBox(height: 10),
+            TextField(
+              controller: ctrl,
+              minLines: 3,
+              maxLines: 8,
+              decoration: const InputDecoration(border: OutlineInputBorder()),
+            ),
+          ],
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text("취소")),
+          ElevatedButton(
+            onPressed: () async {
+              final keys = TeamRule.parseKeys(ctrl.text);
+              if (!keys.contains('전원')) keys.add('전원');
+              try {
+                await _keysRef.set({'keys': keys, 'updatedAt': FieldValue.serverTimestamp()});
+              } catch (e) {
+                if (!ctx.mounted) return;
+                ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("저장 실패: $e")));
+                return;
+              }
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text("다이어리 표시 이름을 저장했습니다. (사용자 폰에는 반나절 안에 반영)")));
+            },
+            child: const Text("저장"),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // 이름 변경 (로그인에는 영향 없음 — 화면 표시와 일정 담당 표기의 기본값에만 쓰임)
+  void _editName(BuildContext context, String docId, String name) {
+    final ctrl = TextEditingController(text: name);
+    showDialog(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text("이름 변경"),
+        content: TextField(
+          controller: ctrl,
+          autofocus: true,
+          decoration: const InputDecoration(
+              labelText: "이름", border: OutlineInputBorder()),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx), child: const Text("취소")),
+          ElevatedButton(
+            onPressed: () async {
+              final v = ctrl.text.trim();
+              if (v.isEmpty) return;
+              try {
+                await FirebaseFirestore.instance
+                    .collection('users')
+                    .doc(docId)
+                    .update({'name': v});
+              } catch (e) {
+                if (!ctx.mounted) return;
+                ScaffoldMessenger.of(context)
+                    .showSnackBar(SnackBar(content: Text("저장 실패: $e")));
+                return;
+              }
+              if (!ctx.mounted) return;
+              Navigator.pop(ctx);
+              ScaffoldMessenger.of(context)
+                  .showSnackBar(SnackBar(content: Text("이름을 '$v' (으)로 바꿨습니다.")));
+            },
+            child: const Text("저장"),
+          ),
+        ],
+      ),
+    );
   }
 
   // 전화번호 등록/변경 (전화번호 로그인용)
@@ -317,8 +505,14 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
     return Scaffold(
       appBar: AppBar(
           title: const Text("사용자 관리"),
-          backgroundColor: Colors.indigo,
-          foregroundColor: Colors.white),
+          actions: [
+            // [다이어리] 일반 사용자에게 보일 담당 표기 목록
+            IconButton(
+              icon: const Icon(Icons.badge),
+              tooltip: "다이어리 표시 이름",
+              onPressed: () => _editKnownKeys(context),
+            ),
+          ]),
       body: StreamBuilder<QuerySnapshot>(
         stream: FirebaseFirestore.instance
             .collection('users')
@@ -387,37 +581,65 @@ class _UserManagementScreenState extends State<UserManagementScreen> {
                                   color: Colors.red,
                                   fontWeight: FontWeight.bold,
                                   fontSize: 12)),
+                        // 버튼 줄 (이름·이메일이 좁아지지 않게 아래로 내림)
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.end,
+                          children: [
+                            // 이름 변경
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.edit, color: Colors.blueGrey),
+                              tooltip: "이름 변경",
+                              onPressed: () => _editName(context, docId, name),
+                            ),
+                            // [다이어리] 일정 담당 표기 (설정했으면 초록)
+                            IconButton(
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(Icons.event_note,
+                                  color: (data['sched_keys'] ?? '')
+                                          .toString()
+                                          .trim()
+                                          .isEmpty
+                                      ? Colors.orange
+                                      : Colors.green),
+                              tooltip: "일정 담당 표기",
+                              onPressed: () => _editSchedKeys(
+                                  context,
+                                  docId,
+                                  name,
+                                  (data['sched_keys'] ?? '').toString(),
+                                  data['sched_all'] is bool
+                                  ? data['sched_all'] == true
+                                  : data['role'] == 'admin'),
+                            ),
+                            // 전화번호 등록/변경
+                            IconButton(
+                              icon: Icon(Icons.phone,
+                                  color: phone.isEmpty ? Colors.orange : Colors.green),
+                              tooltip: "전화번호 등록/변경",
+                              onPressed: () =>
+                                  _editPhone(context, docId, name, email, phone),
+                            ),
+                            // 데이터 전송 버튼
+                            if (isApproved)
+                              IconButton(
+                                icon: const Icon(Icons.send_to_mobile,
+                                    color: Colors.blue),
+                                tooltip: "최신 데이터 개별 전송",
+                                onPressed: () =>
+                                    _sendUpdateCommand(context, docId, name),
+                              ),
+                            // 삭제 버튼
+                            IconButton(
+                              icon: const Icon(Icons.delete, color: Colors.red),
+                              tooltip: "사용자 삭제",
+                              onPressed: () => _deleteUser(context, docId, name),
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                     isThreeLine: true,
-                    trailing: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        // 전화번호 등록/변경
-                        IconButton(
-                          icon: Icon(Icons.phone,
-                              color: phone.isEmpty ? Colors.orange : Colors.green),
-                          tooltip: "전화번호 등록/변경",
-                          onPressed: () =>
-                              _editPhone(context, docId, name, email, phone),
-                        ),
-                        // 데이터 전송 버튼
-                        if (isApproved)
-                          IconButton(
-                            icon: const Icon(Icons.send_to_mobile,
-                                color: Colors.blue),
-                            tooltip: "최신 데이터 개별 전송",
-                            onPressed: () =>
-                                _sendUpdateCommand(context, docId, name),
-                          ),
-                        // 삭제 버튼
-                        IconButton(
-                          icon: const Icon(Icons.delete, color: Colors.red),
-                          tooltip: "사용자 삭제",
-                          onPressed: () => _deleteUser(context, docId, name),
-                        ),
-                      ],
-                    ),
                   ),
                 ),
               );
